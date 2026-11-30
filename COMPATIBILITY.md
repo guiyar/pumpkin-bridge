@@ -11,8 +11,14 @@
 - `integration` uses the historical Pumpkin release with Nixpkgs Luanti.
 - `baseline` also pins the historical Luanti source for comparison with BridgeTest.
 
-The Xvfb smoke test used stock Luanti 5.18.0 with isolated Pumpkin 26.2.
-Luanti completed login, reached `ClientReady` and acknowledged a translated
-MapBlock. The client substituted dummy images for missing HUD and world
-textures. Traversal, gameplay and online authentication remain unverified.
-The bridge retains upstream's single-session lifecycle.
+With stock Luanti 5.18.0 and isolated Pumpkin 26.2, the traversal test
+verified login and spawn, a MapBlock acknowledgement, round-trip chat,
+an absolute teleport, a grounded survival crossing of the `z=48` chunk
+boundary and a client-initiated disconnect.
+
+The fixture loads both route chunks in spectator mode before testing survival
+movement. Earlier runs observed falling through terrain when teleporting into
+chunks that had yet to arrive. Luanti substitutes dummy images for missing
+HUD and terrain textures. The bridge runs one session per process. An
+aborted trial exposed an inventory refresh panic when Pumpkin closed the
+connection. Online authentication and sustained traversal need coverage.

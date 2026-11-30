@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -56,11 +57,13 @@ def free_port(kind, port):
         return sock.getsockname()[1]
 
 
-def start(stack, name, command, directory, environment):
+def start(stack, name, command, directory, environment, stdin=subprocess.DEVNULL):
     log = stack.enter_context((directory / f"{name}.log").open("wb"))
     process = subprocess.Popen(command, cwd=directory, env=environment,
-                               stdin=subprocess.DEVNULL, stdout=log,
+                               stdin=stdin, stdout=log,
                                stderr=subprocess.STDOUT, start_new_session=True)
+    if process.stdin is not None:
+        stack.callback(process.stdin.close)
     stack.callback(stop, process)
     return process
 
@@ -86,6 +89,72 @@ def wait_for(process, timeout, condition, label):
             return
         time.sleep(0.2)
     raise RuntimeError(f"Timed out waiting for {label}")
+
+
+def verify_traversal(pumpkin, bridge, client, directory, timeout):
+    server_log = directory / "pumpkin.log"
+    client_log = directory / "luanti.log"
+    bridge_log = directory / "bridge.log"
+
+    def command(text):
+        pumpkin.stdin.write(f"{text}\n".encode())
+        pumpkin.stdin.flush()
+
+    wait_for(client, timeout, lambda: re.search(
+        r"CHAT: (?:<> )?<BridgeSmoke> pumpkinbridge-traversal-chat",
+        client_log.read_text(errors="replace"),
+    ), "round-trip chat echoed by Pumpkin")
+    print("Chat reached Pumpkin and its broadcast returned to Luanti", flush=True)
+
+    # Visit both chunks in spectator mode before the survival movement check.
+    command("gamemode spectator BridgeSmoke")
+    for chunk_z, z in [(3, 48.5), (2, 47.5)]:
+        command(f"tp BridgeSmoke 16.5 100 {z} 0 0")
+        expected = f"Replacing chunk at ChunkPos {{ x: 1, z: {chunk_z} }}"
+        wait_for(bridge, timeout, lambda: expected in bridge_log.read_text(errors="replace"),
+                 f"the bridge loading chunk (1, {chunk_z})")
+
+    command("gamemode survival BridgeSmoke")
+    # This fixed-seed grass strip is level at y=64 on both sides of z=48.
+    command("tp BridgeSmoke 16.5 65 47.5 0 0")
+    wait_for(client, timeout, lambda: re.search(
+        r"TOCLIENT_MOVE_PLAYER pos=\(-170(?:\.0+)?,\s*645(?:\.0+)?,\s*470(?:\.0+)?\)",
+        client_log.read_text(errors="replace"),
+    ), "Luanti applying Pumpkin's teleport")
+    print("Luanti applied Pumpkin's teleport", flush=True)
+    command("say pumpkinbridge-start-walking")
+    wait_for(client, timeout, lambda: "traversal fixture enabled automatic walking" in
+             client_log.read_text(errors="replace"), "Luanti starting to walk")
+
+    next_probe = 0.0
+
+    def crossed_chunk():
+        nonlocal next_probe
+        if "CHAT: [Server] pumpkinbridge-chunk-crossed" in client_log.read_text(errors="replace"):
+            return True
+        if bridge.poll() is not None:
+            raise RuntimeError("The bridge exited before the crossing")
+        now = time.monotonic()
+        if now >= next_probe:
+            # The selector's near edge is inside the destination chunk so that
+            # the player bounding box cannot match from the starting side.
+            command("execute if entity @a[name=BridgeSmoke,x=16,y=65,z=49,dx=0,dy=0,dz=5]"
+                    " run say pumpkinbridge-chunk-crossed")
+            next_probe = now + 0.5
+        return False
+
+    wait_for(client, timeout, crossed_chunk, "Pumpkin confirming a grounded chunk crossing")
+    print("Pumpkin confirmed movement across the z=48 chunk boundary", flush=True)
+
+    # The stock client's SIGTERM handler shuts down its network connection.
+    client.terminate()
+    if bridge.wait(timeout=timeout) != 0:
+        raise RuntimeError("Bridge exited unsuccessfully on client disconnect")
+    if "Client Disconnected" not in bridge_log.read_text(errors="replace").splitlines():
+        raise RuntimeError("Bridge did not observe Luanti disconnecting")
+    wait_for(pumpkin, timeout, lambda: "BridgeSmoke left the game" in
+             server_log.read_text(errors="replace"), "Pumpkin observing the disconnect")
+    print("Luanti disconnected and Pumpkin removed the player", flush=True)
 
 
 def run(args, directory):
@@ -115,15 +184,22 @@ enabled = false
 
 [networking.rcon]
 enabled = false
+
+[commands]
+use_tty = false
 """)
     (directory / "bridge.toml").write_text("[net]\nlocal_only = true\n")
     environment = {**os.environ, "XDG_DATA_HOME": str(directory / "data"),
                    "XDG_CONFIG_HOME": str(directory / "config"),
                    "XDG_CACHE_HOME": str(directory / "cache"),
-                   "MINETEST_USER_PATH": str(directory / "luanti-user"),
-                   "RUST_LOG": "bridgetest=debug"}
+                   "LUANTI_USER_PATH": str(directory / "luanti-user"),
+                   "RUST_LOG": "info"}
+    bridge_environment = {**environment, "RUST_LOG": "bridgetest=debug"}
+    if args.mode == "traversal":
+        bridge_environment["RUST_LOG"] += ",azalea_world::chunk::partial=debug"
     with contextlib.ExitStack() as stack:
-        pumpkin = start(stack, "pumpkin", ["pumpkin"], directory, environment)
+        pumpkin = start(stack, "pumpkin", ["pumpkin"], directory, environment,
+                        stdin=subprocess.PIPE if args.mode == "traversal" else subprocess.DEVNULL)
 
         def ready():
             try:
@@ -143,7 +219,7 @@ enabled = false
 
         bridge = start(stack, "bridge", [args.bridge, "--config", str(directory / "bridge.toml"),
                        "--server", f"127.0.0.1:{mc}", "--port", str(luanti)],
-                       directory, environment)
+                       directory, bridge_environment)
         bridge_log = directory / "bridge.log"
 
         def bridge_logged(message):
@@ -157,11 +233,32 @@ enabled = false
             return
 
         config = directory / "luanti.conf"
-        config.write_text("enable_sound = false\nvideo_driver = opengl\n")
-        client = start(stack, "luanti", ["xvfb-run", "-a", "luanti", "--go", "--address",
+        client_settings = "enable_sound = false\nvideo_driver = opengl\n"
+        if args.mode == "traversal":
+            client_settings += "enable_client_modding = true\n"
+            mod = directory / "luanti-user/clientmods/traversal"
+            mod.mkdir(parents=True)
+            (mod.parent / "mods.conf").write_text("load_mod_traversal = true\n")
+            (mod / "mod.conf").write_text("name = traversal\n")
+            (mod / "init.lua").write_text(
+                'local sent = false\n'
+                'core.register_on_receiving_chat_message(function(message)\n'
+                '    if not sent and message:find("BridgeSmoke joined the game", 1, true) then\n'
+                '        sent = true\n'
+                '        core.after(0, core.send_chat_message, "pumpkinbridge-traversal-chat")\n'
+                '    elseif message:find("pumpkinbridge-start-walking", 1, true) then\n'
+                '        core.settings:set_bool("continuous_forward", true)\n'
+                '        core.log("action", "traversal fixture enabled automatic walking")\n'
+                '    end\n'
+                'end)\n'
+            )
+        config.write_text(client_settings)
+        display = [] if args.mode == "traversal" else ["xvfb-run", "-a"]
+        logging = ["--info"] if args.mode == "traversal" else []
+        client = start(stack, "luanti", [*display, "luanti", *logging, "--go", "--address",
                        "127.0.0.1", "--port", str(luanti), "--name", "BridgeSmoke",
                        "--password", "local-fixture", "--config", str(config)],
-                       directory, environment)
+                       directory, {**environment, "SDL_VIDEODRIVER": "x11"})
         wait_for(client, args.timeout, lambda: bridge_logged("Got C2S ClientReady"),
                  "graphical Luanti ClientReady")
         wait_for(client, args.timeout, lambda: bridge_logged("Luanti acknowledged a MapBlock"),
@@ -169,11 +266,13 @@ enabled = false
         if bridge.poll() is not None or pumpkin.poll() is not None:
             raise RuntimeError("A server exited during the smoke test")
         print("Stock Luanti reached ClientReady and acknowledged a MapBlock", flush=True)
+        if args.mode == "traversal":
+            verify_traversal(pumpkin, bridge, client, directory, args.timeout)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["status", "manual", "smoke"])
+    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal"])
     parser.add_argument("--bridge", default="pumpkinbridge")
     parser.add_argument("--minecraft-port", type=int, default=0)
     parser.add_argument("--java-protocol", type=int, choices=(776, 777), default=776)

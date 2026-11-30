@@ -11,15 +11,14 @@
   The trial found conflicts in movement, fluids, inventory and recipes.
   The current dependency pin remains in place.
 - 2026-11-30. Built and tested the release package in the Nix sandbox.
-  The [graphical smoke result](COMPATIBILITY.md) verifies initial terrain
-  delivery. Traversal is the next M1 test.
+  The [graphical traversal result](COMPATIBILITY.md) satisfies the M1
+  connection criterion for the pinned pair.
 
 ## Milestones
 
 - M0. Complete the unmodified BridgeTest release build and baseline metrics.
-- M1. Verify stock Luanti login, spawn, chunks, movement, chat, teleport
-  and disconnect through the bridge. Port the Java client to protocol 777
-  to retire the historical Pumpkin override.
+- M1. Complete for the pinned pair. Porting the Java client to protocol 777
+  remains follow-up work to retire the historical Pumpkin override.
 - M2. Expand the curated Mineclonia texture subset to nodes, items, entities,
   geometry and sounds. Measure coverage and reproducibility.
 - M3. Verify and improve basic survival transactions against Pumpkin.
