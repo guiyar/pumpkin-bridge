@@ -78,7 +78,7 @@ async fn start_client_handler(settings: Config) {
 }
 
 fn load_config() -> Config {
-    let command_line_matches = clap::Command::new("bridgetest")
+    let command_line_matches = clap::Command::new("pumpkinbridge")
         .version("0.1.0")
         .about("Proxy between a Luanti protocol 52 client and a Minecraft Java 26.2 server")
         .arg(
@@ -141,7 +141,10 @@ fn load_config() -> Config {
             .expect("Writing defaults to config file failed!");
     }
     let mut builder = Config::builder()
-        .add_source(config::File::from_str(settings::CONF_FALLBACK, config::FileFormat::Toml))
+        .add_source(config::File::from_str(
+            settings::CONF_FALLBACK,
+            config::FileFormat::Toml,
+        ))
         .add_source(config::File::from(config_file_path));
     if let Some(server) = command_line_matches.get_one::<String>("server") {
         if SocketAddr::from_str(&server).is_err() {
@@ -154,7 +157,9 @@ fn load_config() -> Config {
     }
     // use i64 here for compat with the toml file
     if let Some(port) = command_line_matches.get_one::<u16>("port") {
-        builder = builder.set_override("net.luanti_port", i64::from(*port)).unwrap()
+        builder = builder
+            .set_override("net.luanti_port", i64::from(*port))
+            .unwrap()
     }
     if let Some(local) = command_line_matches.get_one::<bool>("local") {
         builder = builder.set_override("net.local_only", *local).unwrap()

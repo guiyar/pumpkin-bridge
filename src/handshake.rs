@@ -26,12 +26,15 @@ fn supports_wire_format(init: &client_to_server::InitSpec) -> bool {
 pub async fn handshake(
     luanti_conn: &mut LuantiConnection,
     settings: &Config,
-) -> Result<(
-    azalea::Client,
-    UnboundedReceiver<azalea::Event>,
-    String,
-    Vec<ClientboundUpdateRecipes>,
-), Box<dyn std::error::Error>> {
+) -> Result<
+    (
+        azalea::Client,
+        UnboundedReceiver<azalea::Event>,
+        String,
+        Vec<ClientboundUpdateRecipes>,
+    ),
+    Box<dyn std::error::Error>,
+> {
     let init_command = loop {
         match luanti_conn.recv().await? {
             ToServerCommand::Init(init) => break init,
@@ -111,7 +114,9 @@ pub async fn handshake(
             if !email.contains('@') {
                 return Err("configure a Microsoft account email for online mode".into());
             }
-            Account::microsoft(&email).await.map_err(|_| "Microsoft authentication failed")?
+            Account::microsoft(&email)
+                .await
+                .map_err(|_| "Microsoft authentication failed")?
         }
         false => Account::offline(player_name.as_str()),
     };

@@ -258,8 +258,12 @@ pub async fn tick(
         proxy_state.player.is_sneaking = false
     }
     // TODO: soul sand, cobwebs etc may also change player speed
-    let current_speed: f32 = match (swimming, in_water, sprinting.0, proxy_state.player.is_sneaking)
-    {
+    let current_speed: f32 = match (
+        swimming,
+        in_water,
+        sprinting.0,
+        proxy_state.player.is_sneaking,
+    ) {
         (true, _, _, _) => 3.91,
         (false, true, _, _) => 1.96,
         (false, false, false, false) => 4.317,

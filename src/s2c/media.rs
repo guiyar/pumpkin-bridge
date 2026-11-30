@@ -59,7 +59,9 @@ impl MediaCatalog {
             for texture in get_texture_iterator_recursive(root, depth, models) {
                 let path = texture.get_absolute(models);
                 if let Ok(data) = read_media(&path) {
-                    catalog.0.insert(texture.to_luanti_safe(), (path, Sha1::digest(data).into()));
+                    catalog
+                        .0
+                        .insert(texture.to_luanti_safe(), (path, Sha1::digest(data).into()));
                 }
             }
         }
@@ -67,10 +69,14 @@ impl MediaCatalog {
     }
 
     pub fn announcement(&self) -> ToClientCommand {
-        let files = self.0.iter().map(|(name, (_, sha1))| MediaAnnouncement {
-            name: name.clone(),
-            sha1: *sha1,
-        }).collect();
+        let files = self
+            .0
+            .iter()
+            .map(|(name, (_, sha1))| MediaAnnouncement {
+                name: name.clone(),
+                sha1: *sha1,
+            })
+            .collect();
         ToClientCommand::AnnounceMedia(Box::new(server_to_client::AnnounceMediaSpec {
             files,
             remote_servers: String::new(),
@@ -83,7 +89,9 @@ impl MediaCatalog {
     ) -> impl Iterator<Item = ToClientCommand> + '_ {
         // Resolve only announced names. Each reply bunch holds at most one file,
         // so reading the next file does not require buffering the complete pack.
-        let files: Vec<_> = request.files.into_iter()
+        let files: Vec<_> = request
+            .files
+            .into_iter()
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .filter_map(|name| self.0.get(&name).map(|(path, _)| (name, path)))
@@ -93,7 +101,10 @@ impl MediaCatalog {
             let mut file_data = Vec::new();
             if let Some((name, path)) = files.get(usize::from(index)) {
                 if let Ok(data) = read_media(path) {
-                    file_data.push(MediaFileData { name: name.clone(), data });
+                    file_data.push(MediaFileData {
+                        name: name.clone(),
+                        data,
+                    });
                 }
             }
             ToClientCommand::Media(Box::new(server_to_client::MediaSpec {
