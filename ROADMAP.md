@@ -10,6 +10,9 @@
   `d3f0ed613c07c9dcf6046271a6b721553ac39034` with the BridgeTest fork.
   The trial found conflicts in movement, fluids, inventory and recipes.
   The current dependency pin remains in place.
+- 2026-11-30. Built and tested the release package in the Nix sandbox.
+  The [graphical smoke result](COMPATIBILITY.md) verifies initial terrain
+  delivery. Traversal is the next M1 test.
 
 ## Milestones
 

@@ -31,3 +31,6 @@ A later incremental Cargo check finished in 9m 23s. The dependency's
 repository. After replacing that step with a pinned Nix input, the offline
 incremental check finished in 2m 34s. These runs had different cache states,
 so they do not establish a clean-build speedup.
+
+The sandboxed Nix release compile took 34m 28s on the two-CPU host. The
+release test executable took another 35s to build. Both tests passed.
