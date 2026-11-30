@@ -16,3 +16,12 @@ for the unmodified BridgeTest baseline and PumpkinBridge.
 Report initial load time, traversal, reconnect and resource reclamation
 separately. Keep bridge processing timing separate from Pumpkin, the network
 and the client renderer.
+
+## Build validation
+
+The initial validation ran a Nix release build, a local Cargo validation
+sequence and an unmodified BridgeTest release build simultaneously on two
+logical CPUs. The jobs used separate build directories and compiled overlapping
+dependencies, including Azalea and Bevy ECS. The jobs ended on SIGTERM
+before a build timing could be recorded. Once the Nix package builds,
+`nix flake check` can reuse its output.

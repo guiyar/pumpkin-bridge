@@ -10,6 +10,9 @@
 - Provision project tools and external binaries through the NixOS 26.11
   flake. Run Cargo and integration commands through `nix develop --command`.
   Keep Cargo.lock, flake.lock and source pins checked in.
+- Prefer Nixpkgs packages and their binary substitutes. Scope compatibility
+  overrides to the shells that need them. Run heavy Cargo, Nix and baseline
+  builds sequentially and reuse existing build outputs.
 - Run integration tests against a project-managed, loopback Pumpkin instance.
   Keep the authoritative world and gameplay state on Pumpkin.
 - Distinguish source compatibility, build results, protocol smoke tests and

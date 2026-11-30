@@ -34,9 +34,9 @@ def read_varint(stream):
     raise ValueError("invalid Java status VarInt")
 
 
-def status(port):
+def status(port, protocol):
     address = b"127.0.0.1"
-    handshake = b"\0" + varint(776) + varint(len(address)) + address
+    handshake = b"\0" + varint(protocol) + varint(len(address)) + address
     handshake += port.to_bytes(2, "big") + b"\x01"
     with socket.create_connection(("127.0.0.1", port), timeout=1) as conn:
         conn.sendall(varint(len(handshake)) + handshake + b"\x01\x00")
@@ -127,15 +127,17 @@ enabled = false
 
         def ready():
             try:
-                response = status(mc)
+                response = status(mc, args.java_protocol)
             except (OSError, EOFError):
                 return False
-            if response["version"]["protocol"] != 776:
-                raise RuntimeError(f"Unexpected server version: {response['version']}")
+            if response["version"]["protocol"] != args.java_protocol:
+                raise RuntimeError(
+                    f"Expected Java protocol {args.java_protocol}, got {response['version']}"
+                )
             return True
 
         wait_for(pumpkin, args.timeout, ready, "Pumpkin Java status")
-        print(f"Pumpkin Java protocol 776 on 127.0.0.1:{mc}", flush=True)
+        print(f"Pumpkin Java protocol {args.java_protocol} on 127.0.0.1:{mc}", flush=True)
         if args.mode == "status":
             return
 
@@ -174,6 +176,7 @@ def main():
     parser.add_argument("mode", choices=["status", "manual", "smoke"])
     parser.add_argument("--bridge", default="pumpkinbridge")
     parser.add_argument("--minecraft-port", type=int, default=0)
+    parser.add_argument("--java-protocol", type=int, choices=(776, 777), default=776)
     parser.add_argument("--luanti-port", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--keep", action="store_true")

@@ -2,18 +2,17 @@
 
 ## Progress
 
-- 2026-11-30. Pinned NixOS 26.11 and Rust nightly 2026-11-29. Verified
-  the source-level wire matrix and added a pinned local Pumpkin harness.
-- 2026-11-30. Migrated onto the complete canonical BridgeTest Git history,
-  retaining the pre-fork snapshot and reapplying the Nix and session changes.
-- 2026-11-30. Isolated Pumpkin answered with Java protocol 776. Package,
-  Cargo and graphical validation are tracked separately.
+- 2026-11-30. Established the local harness and migrated to the canonical
+  BridgeTest history. See the [migration record](docs/UPSTREAM.md).
+- 2026-11-30. Switched to packaged tools where compatible and verified the
+  isolated server status paths. See [compatibility](COMPATIBILITY.md).
 
 ## Milestones
 
 - M0. Complete the unmodified BridgeTest release build and baseline metrics.
 - M1. Verify stock Luanti login, spawn, chunks, movement, chat, teleport
-  and disconnect through the bridge.
+  and disconnect through the bridge. Port the Java client to protocol 777
+  to retire the historical Pumpkin override.
 - M2. Expand the curated Mineclonia texture subset to nodes, items, entities,
   geometry and sounds. Measure coverage and reproducibility.
 - M3. Verify and improve basic survival transactions against Pumpkin.

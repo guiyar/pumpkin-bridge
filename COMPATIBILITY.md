@@ -1,12 +1,15 @@
 # Compatibility
 
-| Layer | Pin | Evidence |
+| Component | Protocol | Evidence |
 | --- | --- | --- |
-| Pumpkin | Java 26.2, protocol 776 | Pinned source and isolated Java status response. |
-| BridgeTest Java client | Java 26.2, protocol 776 | Pinned Azalea source and Cargo.lock. |
-| Stock Luanti | Protocol 52, map format 29 | Pinned client and bridge source. Graphical smoke validation is pending. |
-| Mineclonia | Curated core textures | Pinned source. Coverage is limited to the manifest in assets/mineclonia-textures.tsv. |
+| Bridge Java client | Java 26.2 (776) | Pinned Azalea packet definitions. |
+| Nixpkgs Pumpkin | Java 26.3 (777) only | Generated server packet table and isolated status response. |
+| Historical Pumpkin release | Java 26.2 (776) | Historical packet table and isolated status response. |
+| Nixpkgs Luanti 5.18.0 | Client range includes 52 | Packaged client launches. The bridge selects protocol 52 and map format 29. |
 
-The standalone bridge retains upstream's single-session lifecycle. Account
-authentication, terrain traversal, gameplay operations, dimensions and
-multiplayer require runtime verification. See [upstream pins](docs/UPSTREAM.md).
+- `default` uses Nixpkgs Pumpkin and Luanti.
+- `integration` uses the historical Pumpkin release with Nixpkgs Luanti.
+- `baseline` also pins the historical Luanti source for comparison with BridgeTest.
+
+The bridge retains upstream's single-session lifecycle. Graphical login,
+MapBlock delivery and gameplay still need end-to-end validation.

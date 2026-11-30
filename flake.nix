@@ -19,11 +19,11 @@
 
   outputs =
     {
-      self,
       nixpkgs,
       rust-overlay,
       luanti-src,
       mineclonia-src,
+      ...
     }:
     let
       system = "x86_64-linux";
@@ -31,6 +31,7 @@
         inherit system;
         overlays = [ rust-overlay.overlays.default ];
       };
+      # BridgeTest and its pinned Azalea crates still use unstable Rust features.
       rust = pkgs.rust-bin.nightly."2026-11-29".default.override {
         extensions = [ "rust-src" ];
       };
@@ -49,7 +50,17 @@
       bridge = rustPlatform.buildRustPackage {
         pname = "pumpkinbridge";
         version = "0.1.0";
-        src = pkgs.lib.cleanSource self;
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./LICENSE
+            ./build.rs
+            ./extra_data
+            ./src
+          ];
+        };
         cargoLock = {
           lockFile = ./Cargo.lock;
           allowBuiltinFetchGit = true;
@@ -71,7 +82,7 @@
         '';
         meta.mainProgram = "pumpkinbridge";
       };
-      pumpkin =
+      baselinePumpkin =
         pkgs.runCommand "pumpkin-0.1.0-dev-26.2-26.45"
           {
             release = pkgs.fetchurl {
@@ -86,26 +97,13 @@
           ''
             install -Dm755 "$release" "$out/bin/pumpkin"
           '';
-      luanti = pkgs.luanti.overrideAttrs {
+      baselineLuanti = pkgs.luanti.overrideAttrs {
         version = "5.16.0-dev-protocol52";
         src = luanti-src;
       };
-    in
-    {
-      devShells.${system} = {
-        rust = pkgs.mkShell {
-          packages = [
-            rust
-            pkgs.cmake
-            pkgs.pkg-config
-            pkgs.git
-            pkgs.nixfmt
-            pkgs.python3
-          ];
-          buildInputs = [ pkgs.openssl ];
-          RUST_SRC_PATH = "${rust}/lib/rustlib/src/rust/library";
-        };
-        default = pkgs.mkShell {
+      integrationShell =
+        pumpkin: luanti:
+        pkgs.mkShell {
           packages = with pkgs; [
             rust
             rust-analyzer
@@ -131,12 +129,31 @@
           RUST_SRC_PATH = "${rust}/lib/rustlib/src/rust/library";
           PUMPKINBRIDGE_TEXTURES = "${textures}/textures";
         };
+    in
+    {
+      devShells.${system} = {
+        rust = pkgs.mkShell {
+          packages = [
+            rust
+            pkgs.cmake
+            pkgs.pkg-config
+            pkgs.git
+            pkgs.nixfmt
+            pkgs.python3
+          ];
+          buildInputs = [ pkgs.openssl ];
+          RUST_SRC_PATH = "${rust}/lib/rustlib/src/rust/library";
+        };
+        default = integrationShell pkgs.pumpkin pkgs.luanti;
+        integration = integrationShell baselinePumpkin pkgs.luanti;
+        baseline = integrationShell baselinePumpkin baselineLuanti;
       };
 
       packages.${system} = {
         default = bridge;
         pumpkinbridge = bridge;
-        inherit pumpkin luanti textures;
+        inherit (pkgs) pumpkin luanti;
+        inherit textures;
       };
       apps.${system}.default = {
         type = "app";
