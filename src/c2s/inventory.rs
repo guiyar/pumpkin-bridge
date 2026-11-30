@@ -9,8 +9,6 @@ use luanti_protocol::LuantiConnection;
 use luanti_protocol::commands::client_to_server::{InventoryActionSpec, PlayerItemSpec};
 use luanti_protocol::types::{InventoryAction, InventoryLocation};
 
-use std::sync::{Arc, Mutex};
-
 use crate::s2c;
 use crate::state;
 
@@ -255,30 +253,16 @@ pub async fn move_item(
         count.min(src_count)
     };
 
-    // we have to use the container instead of our inventory when one is open
-    // even when we just shuffle our inventory
-    if container.is_some() {
-        // can't use the 2x2 crafting grid at the same time as a real container
-        inventory_state.inventory_handle = None;
-        let Ok(handle) = mc_client.get_inventory() else {
-            error!("Client does not have an inventory component!");
-            return;
-        };
-        perform_move(&handle, index_from, index_to, count, src_count);
-    } else {
-        // hold the handle open across calls in case we need the 2x2 grid again
-        if inventory_state.inventory_handle.is_none()
-            && let Ok(Some(new_handle)) = mc_client.open_inventory()
-        {
-            inventory_state.inventory_handle = Some(Arc::new(Mutex::new(new_handle)));
-        }
-        let Some(handle) = &inventory_state.inventory_handle else {
-            error!("Failed to open the player inventory!");
-            return;
-        };
-        let handle = handle.lock().unwrap();
-        perform_move(&handle, index_from, index_to, count, src_count);
+    let Ok(handle) = mc_client.get_inventory() else {
+        return;
+    };
+    if container.is_some() != (handle.id() != 0) {
+        return;
     }
+    if handle.id() == 0 {
+        inventory_state.player_inventory_used = true;
+    }
+    perform_move(&handle, index_from, index_to, count, src_count);
 
     // unknown state, but not what it was before
     inventory_state.clientside_fields = Vec::new();
@@ -293,30 +277,21 @@ pub async fn craft_item(
     count: u16,
     _craft_location: InventoryLocation,
 ) {
-    // the crafting result is in slot 0
-    if container.is_some() {
-        match mc_client.get_inventory() {
-            Ok(handle) if handle.id() != 0 => {
-                for _ in 0..count {
-                    handle.click(ClickOperation::QuickMove(QuickMoveClick::Left { slot: 0 }));
-                }
-            }
-            _ => warn!("Client attempted to craft, but its container isn't open anymore!"),
+    let Ok(handle) = mc_client.get_inventory() else {
+        return;
+    };
+    let crafting_menu = match container.as_ref() {
+        Some(container) => {
+            container.kind == azalea::registry::builtin::MenuKind::Crafting
+                && container.id == handle.id()
         }
-    } else {
-        // we are not deleting the inventory handle, as the user might click craft repeatedly
-        match &inventory_state.inventory_handle {
-            Some(arc_mtx_cht) => {
-                let guard = arc_mtx_cht.lock();
-                let handle = guard.unwrap();
-                for _ in 0..count {
-                    handle.click(ClickOperation::QuickMove(QuickMoveClick::Left { slot: 0 }));
-                }
-            }
-            None => {
-                info!("Client attempted to craft without a present inventory handle!");
-            }
-        }
+        None => handle.id() == 0 && inventory_state.player_inventory_used,
+    };
+    if !crafting_menu {
+        return;
+    }
+    for _ in 0..count {
+        handle.click(ClickOperation::QuickMove(QuickMoveClick::Left { slot: 0 }));
     }
     s2c::inventory::refresh_inv(mc_client, luanti_conn, inventory_state, container, true).await;
 }

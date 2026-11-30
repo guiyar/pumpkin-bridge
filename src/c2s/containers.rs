@@ -65,12 +65,18 @@ pub fn close_open_container(
     inventory_state: &mut state::InventoryState,
     container: &mut Option<state::ContainerState>,
 ) {
-    if container.is_some()
-        && let Ok(handle) = mc_client.get_inventory()
-    {
-        handle.close();
+    let menu_id = container.take().map(|container| container.id);
+    let used_player_inventory = std::mem::take(&mut inventory_state.player_inventory_used);
+    if let Some(id) = menu_id.or_else(|| used_player_inventory.then_some(0)) {
+        let mut ecs = mc_client.ecs.write();
+        if ecs
+            .get::<azalea::entity::inventory::Inventory>(mc_client.entity)
+            .is_some_and(|inventory| inventory.id == id)
+        {
+            ecs.trigger(azalea::client_inventory::CloseContainerEvent {
+                entity: mc_client.entity,
+                id,
+            });
+        }
     }
-    *container = None;
-    // drop this to let azalea close our inventory/2x2-grid
-    inventory_state.inventory_handle = None;
 }

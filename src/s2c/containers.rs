@@ -938,8 +938,7 @@ pub fn open_screen(
         menu_type,
         title,
     } = packet_data;
-    //drop 2x2
-    inventory_state.inventory_handle = None;
+    inventory_state.player_inventory_used = false;
     // replaces whatever was open before, dropping its state with it
     let container = container.insert(state::ContainerState::new(
         *container_id,

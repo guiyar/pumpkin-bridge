@@ -57,9 +57,9 @@ def free_port(kind, port):
         return sock.getsockname()[1]
 
 
-def start(stack, name, command, directory, environment, stdin=subprocess.DEVNULL):
+def start(stack, name, command, directory, environment, stdin=subprocess.DEVNULL, cwd=None):
     log = stack.enter_context((directory / f"{name}.log").open("wb"))
-    process = subprocess.Popen(command, cwd=directory, env=environment,
+    process = subprocess.Popen(command, cwd=cwd or directory, env=environment,
                                stdin=stdin, stdout=log,
                                stderr=subprocess.STDOUT, start_new_session=True)
     if process.stdin is not None:
@@ -168,6 +168,38 @@ def verify_traversal(pumpkin, bridge, client, directory, timeout):
     print("Luanti disconnected and Pumpkin removed the player", flush=True)
 
 
+def verify_inventory(pumpkin, bridge, client, directory, timeout):
+    client_log = directory / "inventory.log"
+    server_log = directory / "pumpkin.log"
+
+    def command(text):
+        pumpkin.stdin.write(f"{text}\n".encode())
+        pumpkin.stdin.flush()
+
+    def client_reported(text):
+        return text in client_log.read_text(errors="replace")
+
+    wait_for(client, timeout, lambda: client_reported("Fixture ready for ingredients"),
+             "fixture's initial inventory")
+    command("give BridgeSmoke minecraft:oak_log 2")
+    wait_for(client, timeout, lambda: client_reported("Fixture observed crafted planks"),
+             "round-trip crafting outcome")
+    command("clear BridgeSmoke minecraft:oak_planks 0")
+    wait_for(pumpkin, timeout, lambda: re.search(
+        r"found 4 matching item|has 4 matching item",
+        server_log.read_text(errors="replace"), re.IGNORECASE,
+    ), "Pumpkin confirming exactly four crafted planks")
+    print("Pumpkin confirmed the authoritative crafting result", flush=True)
+    command("kick BridgeSmoke pumpkinbridge-upstream-disconnect")
+    if client.wait(timeout=timeout) or not client_reported("Fixture observed upstream-initiated disconnect"):
+        raise RuntimeError("Luanti protocol client did not observe Pumpkin disconnecting")
+    if bridge.wait(timeout=timeout) or "Minecraft disconnected" not in (
+        directory / "bridge.log"
+    ).read_text(errors="replace"):
+        raise RuntimeError("Bridge did not cleanly observe Pumpkin disconnecting")
+    print("Pumpkin kicked the player and the bridge disconnected the client", flush=True)
+
+
 def run(args, directory):
     mc = free_port(socket.SOCK_STREAM, args.minecraft_port)
     luanti = free_port(socket.SOCK_DGRAM, args.luanti_port)
@@ -213,7 +245,7 @@ enabled = false
         bridge_environment["RUST_LOG"] += ",azalea_world::chunk::partial=debug"
     with contextlib.ExitStack() as stack:
         pumpkin = start(stack, "pumpkin", ["pumpkin"], directory, environment,
-                        stdin=subprocess.PIPE if args.mode == "traversal" else subprocess.DEVNULL)
+                        stdin=subprocess.PIPE if args.mode in ("inventory", "traversal") else subprocess.DEVNULL)
 
         def ready():
             try:
@@ -244,6 +276,14 @@ enabled = false
         print(f"Luanti endpoint 127.0.0.1:{luanti}", flush=True)
         if args.mode == "manual":
             bridge.wait()
+            return
+        if args.mode == "inventory":
+            client = start(stack, "inventory", [
+                "cargo", "test", "--release", "--locked", "--test", "pumpkin_inventory",
+                "--", "--ignored", "--nocapture",
+            ], directory, {**environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{luanti}"},
+                cwd=Path(__file__).resolve().parents[1])
+            verify_inventory(pumpkin, bridge, client, directory, args.timeout)
             return
 
         config = directory / "luanti.conf"
@@ -286,7 +326,7 @@ enabled = false
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal"])
+    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory"])
     parser.add_argument("--bridge", default="pumpkinbridge")
     parser.add_argument("--minecraft-port", type=int, default=0)
     parser.add_argument("--java-protocol", type=int, choices=(776, 777), default=777)

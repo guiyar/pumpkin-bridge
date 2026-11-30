@@ -122,7 +122,9 @@ pub async fn initialize_16node_chunk(
         },
         network_specific_version: 2, // what does this meeeean qwq
     }));
-    conn.send(addblockcommand).unwrap();
+    if conn.send(addblockcommand).is_err() {
+        return;
+    }
 
     // update spawners
     for state_arr_i in 0..4096 {
@@ -174,14 +176,20 @@ pub async fn reset_world(
             },
             network_specific_version: 2,
         }));
-        conn.send(unloadcommand).unwrap();
+        if conn.send(unloadcommand).is_err() {
+            return;
+        }
     }
 
     for id in particle_spawners.take_all() {
-        conn.send(ToClientCommand::DeleteParticlespawner(Box::new(
-            server_to_client::DeleteParticlespawnerSpec { server_id: id },
-        )))
-        .unwrap();
+        if conn
+            .send(ToClientCommand::DeleteParticlespawner(Box::new(
+                server_to_client::DeleteParticlespawnerSpec { server_id: id },
+            )))
+            .is_err()
+        {
+            return;
+        }
     }
 }
 
@@ -444,7 +452,7 @@ pub async fn set_time(
         time_of_day: mt_time,
         time_speed: Some(72.0),
     }));
-    conn.send(settime_packet).unwrap();
+    let _ = conn.send(settime_packet);
 }
 
 // block placement/destruction

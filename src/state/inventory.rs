@@ -1,19 +1,15 @@
-use azalea::container::ContainerHandle;
 use azalea::protocol::packets::game::c_merchant_offers::MerchantOffer;
 use azalea::protocol::packets::game::c_update_recipes::SingleInputEntry;
 use azalea::registry::builtin::{ItemKind, MenuKind};
 use azalea::registry::item::ItemStack;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 
 // inventory state that applies regardless of containers
 #[derive(Clone, Default)]
 pub struct InventoryState {
     // used to determine need for resyncing (on tick)
     pub clientside_fields: Vec<(String, Vec<ItemStack>)>,
-    // never read, only used to not drop the handle.
-    // cursed. sorry. just leave it be, it won't break i think
-    pub inventory_handle: Option<Arc<Mutex<ContainerHandle>>>,
+    pub player_inventory_used: bool,
     // list of known stonecutter recipes, sent once after joining (for some reason).
     pub stonecutter_recipes: Vec<SingleInputEntry>,
 }

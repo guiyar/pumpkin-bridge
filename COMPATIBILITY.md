@@ -16,6 +16,13 @@ reached ClientReady, acknowledged a MapBlock, completed round-trip chat,
 applied a teleport, crossed the `z=48` chunk boundary in survival mode, and
 disconnected cleanly. Pumpkin confirmed the crossing and removed the player.
 
+The headless Luanti protocol fixture moved one of two oak logs into the
+player crafting grid, observed a four-plank preview, and took the result.
+The downstream inventory showed four planks and one remaining log with an
+empty crafting grid. Pumpkin independently confirmed the four planks.
+Pumpkin then kicked the player, the downstream connection closed, and the
+bridge exited successfully.
+
 With stock Luanti 5.18.0 and isolated Pumpkin 26.2, the traversal test
 verified login and spawn, a MapBlock acknowledgement, round-trip chat,
 an absolute teleport, a grounded survival crossing of the `z=48` chunk

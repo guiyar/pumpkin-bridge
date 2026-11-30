@@ -50,7 +50,9 @@ pub async fn tick(
                 server_id: s2c::defs::SUBTITLE_ID,
                 stat: server_to_client::HudStat::Text(formatted_str),
             }));
-        luanti_conn.send(subtitle_update_command).unwrap();
+        if luanti_conn.send(subtitle_update_command).is_err() {
+            return;
+        }
     }
 
     // update all entities that moved this tick
@@ -226,15 +228,33 @@ pub async fn tick(
                 objects: aom_vector,
             },
         ));
-        luanti_conn.send(clientbound_moveentity).unwrap();
+        if luanti_conn.send(clientbound_moveentity).is_err() {
+            return;
+        }
     }
     proxy_state.entities.entities_update_scheduled.clear();
 
     // sync air supply to client
-    let air_supply = mc_client
-        .component::<metadata::AirSupply>()
-        .unwrap()
-        .clone();
+    // Disconnect can remove these components before the session sees its event.
+    let Ok((air_supply, sprinting, swimming, in_water, dimensions)) =
+        mc_client.query_self::<(
+            &metadata::AirSupply,
+            &metadata::Sprinting,
+            &metadata::Swimming,
+            &Physics,
+            &EntityDimensions,
+        ), _>(|(air, sprint, swim, physics, size)| {
+            (
+                air.0,
+                sprint.0,
+                swim.0,
+                physics.is_in_water(),
+                (size.height, size.eye_height),
+            )
+        })
+    else {
+        return;
+    };
     // format of air_supply: 0 - 299
     // 0 -> 0 bubbles displayed
     // 299 -> 20 bubbles
@@ -251,17 +271,14 @@ pub async fn tick(
     };
 
     // check for sprinting/sneaking/swimming, change client movement speed if needed
-    let sprinting = *mc_client.component::<metadata::Sprinting>().unwrap();
-    let swimming = mc_client.component::<metadata::Swimming>().unwrap().0;
-    let in_water = mc_client.component::<Physics>().unwrap().is_in_water();
-    if sprinting.0 && proxy_state.player.is_sneaking {
+    if sprinting && proxy_state.player.is_sneaking {
         proxy_state.player.is_sneaking = false
     }
     // TODO: soul sand, cobwebs etc may also change player speed
     let current_speed: f32 = match (
         swimming,
         in_water,
-        sprinting.0,
+        sprinting,
         proxy_state.player.is_sneaking,
     ) {
         (true, _, _, _) => 3.91,
@@ -276,23 +293,22 @@ pub async fn tick(
     };
     if current_speed != proxy_state.player.mt_max_speed {
         proxy_state.player.mt_max_speed = current_speed;
-        luanti_conn
+        if luanti_conn
             .send(s2c::defs::get_movementspec(current_speed))
-            .unwrap();
+            .is_err()
+        {
+            return;
+        }
     }
 
     // the collision box and camera height depend on the pose (crouching, swimming, ...)
-    let mc_dimensions = mc_client.component::<EntityDimensions>().unwrap();
-    let dimensions = (mc_dimensions.height, mc_dimensions.eye_height);
     if dimensions != proxy_state.player.mt_dimensions {
         debug!("Player dimensions changed to {:?}", dimensions);
         proxy_state.player.mt_dimensions = dimensions;
-        luanti_conn
-            .send(ToClientCommand::ActiveObjectMessages(Box::new(
-                luanti_protocol::commands::server_to_client::ActiveObjectMessagesCommand {
-                    objects: vec![s2c::entities::player_dimensions_message(dimensions)],
-                },
-            )))
-            .unwrap();
+        let _ = luanti_conn.send(ToClientCommand::ActiveObjectMessages(Box::new(
+            luanti_protocol::commands::server_to_client::ActiveObjectMessagesCommand {
+                objects: vec![s2c::entities::player_dimensions_message(dimensions)],
+            },
+        )));
     }
 }
