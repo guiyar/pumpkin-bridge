@@ -1,5 +1,40 @@
 {
   "nodes": {
+    "luanti-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1786278107,
+        "narHash": "sha256-ppXR7qU/68wB/fU6SLgPMSjjnU0Crbvx2IvNVYI5kdc=",
+        "owner": "luanti-org",
+        "repo": "luanti",
+        "rev": "4f8b52c93f466344feda1cc07c9391d841a7fbb6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "luanti-org",
+        "repo": "luanti",
+        "rev": "4f8b52c93f466344feda1cc07c9391d841a7fbb6",
+        "type": "github"
+      }
+    },
+    "mineclonia-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795887944,
+        "narHash": "sha256-QB/q5YKpp5GtVDU3o6bWwCUq7PYEZyK3P3rOTZxj0AQ=",
+        "ref": "refs/heads/main",
+        "rev": "a7cfd9e89cd444e0add7264312d92848862ed892",
+        "revCount": 18948,
+        "type": "git",
+        "url": "https://codeberg.org/mineclonia/mineclonia"
+      },
+      "original": {
+        "ref": "refs/heads/main",
+        "rev": "a7cfd9e89cd444e0add7264312d92848862ed892",
+        "type": "git",
+        "url": "https://codeberg.org/mineclonia/mineclonia"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1795925868,
@@ -18,7 +53,31 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "luanti-src": "luanti-src",
+        "mineclonia-src": "mineclonia-src",
+        "nixpkgs": "nixpkgs",
+        "rust-overlay": "rust-overlay"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1795946696,
+        "narHash": "sha256-B/eSq/sL/JDRiuIJ9gm/SbcbWR+e637Rq1VoD1mBy84=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "2218bb2a9ebb59adb5280d7be8e67ac792d26a01",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "2218bb2a9ebb59adb5280d7be8e67ac792d26a01",
+        "type": "github"
       }
     }
   },
