@@ -20,8 +20,8 @@ use luanti_protocol::types::{
     ItemStackUpdate, LiquidType, ParamType, ParamType2, PointabilityType, SColor, SoundSpec,
     TileAnimationParams, TileDef,
 };
-use minecraft_data_rs::{Api, models};
-use std::collections::HashMap;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 
 use glam::Vec2 as v2f;
 use glam::Vec3 as v3f;
@@ -687,34 +687,72 @@ pub const INTERACTIVE_BLOCKS: &[BlockKind] = &[
     BlockKind::BrownCandleCake,
 ];
 
-// item def stuff
-pub async fn get_item_def_command(media_state: &MediaState) -> ToClientCommand {
-    let mc_data_api: Api = utils::compatible_data_api();
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemMetadata {
+    id: u32,
+    name: String,
+    stack_size: u8,
+    max_durability: Option<u32>,
+}
 
-    // we need food- and placeable IDs to predict right-click behavior of every item
-    let food_ids: Vec<u32> = mc_data_api.foods.foods().unwrap().into_keys().collect();
-    // assume placeable when a object with the same name exists as a block
-    let block_names: Vec<String> = mc_data_api
-        .blocks
-        .blocks_array()
-        .unwrap()
-        .iter()
-        .map(|item| item.name.clone())
-        .collect();
-    let placeable_ids: Vec<u32> = mc_data_api
-        .items
-        .items_array()
-        .unwrap()
-        .iter()
-        .filter(|item| block_names.contains(&item.name))
-        .map(|item| item.id)
-        .collect();
+#[derive(Deserialize)]
+struct BlockMetadata {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct FoodMetadata {
+    id: u32,
+}
+
+fn item_metadata() -> (Vec<ItemMetadata>, HashSet<String>, HashSet<u32>) {
+    let items = serde_json::from_str(include_str!(concat!(
+        env!("PUMPKINBRIDGE_ITEM_DATA"),
+        "/items.json"
+    )))
+    .expect("invalid pinned item metadata");
+    let blocks: Vec<BlockMetadata> = serde_json::from_str(include_str!(concat!(
+        env!("PUMPKINBRIDGE_ITEM_DATA"),
+        "/blocks.json"
+    )))
+    .expect("invalid pinned block metadata");
+    let foods: Vec<FoodMetadata> = serde_json::from_str(include_str!(concat!(
+        env!("PUMPKINBRIDGE_ITEM_DATA"),
+        "/foods.json"
+    )))
+    .expect("invalid pinned food metadata");
+    (
+        items,
+        blocks.into_iter().map(|block| block.name).collect(),
+        foods.into_iter().map(|food| food.id).collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_metadata_classifies_items() {
+        let (items, block_names, food_ids) = item_metadata();
+        let item = |name| items.iter().find(|item| item.name == name).unwrap();
+        assert!(block_names.contains(&item("stone").name));
+        assert!(food_ids.contains(&item("apple").id));
+        assert!(item("diamond_pickaxe").max_durability.is_some());
+    }
+}
+
+pub async fn get_item_def_command(media_state: &MediaState) -> ToClientCommand {
+    let (items, block_names, food_ids) = item_metadata();
 
     let mut mc_name: String;
     let mut inventory_image: String;
     let mut item_definitions: Vec<ItemDef> = Vec::new();
-    for item in mc_data_api.items.items_array().unwrap() {
-        mc_name = format!("minecraft:{}", item.name.clone());
+    for item in items {
+        let placeable = block_names.contains(&item.name);
+        let edible = food_ids.contains(&item.id);
+        mc_name = format!("minecraft:{}", item.name);
         // generate inventory image
         // similar logic in utils::texture_from_itemstack (which always needs a
         // real texture string, so it keeps using inventory cubes)
@@ -725,7 +763,7 @@ pub async fn get_item_def_command(media_state: &MediaState) -> ToClientCommand {
                 .unwrap()
                 .clone()
                 .to_luanti_safe();
-        } else if placeable_ids.contains(&item.id) {
+        } else if placeable {
             // no image: the client then renders the node registered under this
             // same name, giving slabs/stairs/nodeboxes their actual shape
             inventory_image = String::new();
@@ -740,8 +778,8 @@ pub async fn get_item_def_command(media_state: &MediaState) -> ToClientCommand {
             &mc_name,
             item,
             inventory_image,
-            food_ids.clone(),
-            placeable_ids.clone(),
+            edible,
+            placeable,
         ));
     }
 
@@ -759,22 +797,21 @@ pub async fn get_item_def_command(media_state: &MediaState) -> ToClientCommand {
     }))
 }
 
-pub fn generate_itemdef(
+fn generate_itemdef(
     name: &str,
-    item: models::item::Item,
+    item: ItemMetadata,
     inventory_image: String,
-    food_ids: Vec<u32>,
-    placeable_ids: Vec<u32>,
+    is_edible: bool,
+    placeable: bool,
 ) -> ItemDef {
     let stack_max: i16 = item.stack_size as i16;
     let max_durability = item.max_durability;
-    let is_edible: bool = food_ids.contains(&item.id);
     let mut groups: Vec<(String, i16)> = Vec::new();
 
     let mut item_type: ItemType = ItemType::Craft;
     if max_durability.is_some() {
         item_type = ItemType::Tool;
-    } else if placeable_ids.contains(&item.id) {
+    } else if placeable {
         item_type = ItemType::Node;
     }
 

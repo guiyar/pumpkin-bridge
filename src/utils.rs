@@ -14,11 +14,8 @@ use azalea::events::Event;
 use azalea::inventory::ItemStack;
 use azalea::protocol::packets::game::ClientboundGamePacket;
 use azalea::registry::builtin::{BlockKind, EntityKind};
-use log::*;
 use luanti_core::ContentId;
 use luanti_core::MapNode;
-use minecraft_data_rs::models::version::Version;
-use minecraft_data_rs::{Api, api};
 use rand::RngExt;
 use s2c::media::LuantiTexture;
 use serde::Deserialize;
@@ -455,31 +452,6 @@ pub fn mc_game_packet_name(packet: &ClientboundGamePacket) -> String {
         .or_else(|| s.split_whitespace().next()) // unit variants
         .unwrap()
         .to_owned()
-}
-
-// select data API (from https://github.com/PrismarineJS/minecraft-data) based on azalea version
-// Basically Api::latest() but compatible with azalea
-
-pub fn compatible_data_api() -> Api {
-    return Api::latest().expect("Found no Rust data version!");
-    //FIXME Api::latest good enough for now, this otherwise somehow manages to return a broken api
-    let Ok(versions) = api::versions() else {
-        error!("Failed to retrieve minecraft data versions!");
-        std::process::exit(1)
-    };
-    assert!(versions.len() != 0);
-    let azalea_ver = azalea::protocol::packets::PROTOCOL_VERSION;
-    let mut closest_match: Option<Version> = None;
-    for version in versions {
-        let closest_match_proto = match closest_match {
-            Some(ref v) => v.version,
-            None => 0,
-        };
-        if azalea_ver >= version.version && version.version > closest_match_proto {
-            closest_match = Some(version);
-        };
-    }
-    return Api::new(closest_match.expect("Found no version possibly matching azalea!"));
 }
 
 // Helpers for extra_data/entity_info.json

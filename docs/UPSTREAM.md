@@ -9,6 +9,11 @@
 | [Azalea fork](https://github.com/l-koehler/azalea) | `c5e645e47b00f31fd1ead5e08bcee3ee750526ff` | BridgeTest's locked Java session, packet and registry implementation for 26.2. |
 | [Azalea upstream](https://github.com/azalea-rs/azalea) | `6249c295d353b9b3ef68f665b311cba39211fd19` | BridgeTest's original build-time registry dependency. PumpkinBridge uses the identical registry crate from the runtime fork to avoid a Nix vendoring collision. |
 | [luanti-rs](https://github.com/l-koehler/luanti-rs) | `127f3900e2ad43396870d4a81b41b2fdc86de2f6` | BridgeTest's locked downstream protocol and serialization implementation. |
+| [minecraft-data](https://github.com/PrismarineJS/minecraft-data/tree/58d24389309b26db59454cf8b7813ad688beeb55) | `58d24389309b26db59454cf8b7813ad688beeb55` | MIT. The same 26.1 item, block and food tables selected by BridgeTest, fetched by Nix. |
+
+The old data crate declared a 2024 commit. Its cloned worktree held newer
+tables despite the detached HEAD. The three table blobs at the new pin match
+the data the old build actually used.
 
 Rust comes from rust-overlay's
 prebuilt 2026-11-29 nightly because the pinned Azalea sources use

@@ -25,3 +25,9 @@ logical CPUs. The jobs used separate build directories and compiled overlapping
 dependencies, including Azalea and Bevy ECS. The jobs ended on SIGTERM
 before a build timing could be recorded. Once the Nix package builds,
 `nix flake check` can reuse its output.
+
+A later incremental Cargo check finished in 9m 23s. The dependency's
+`minecraft-data-rs` build script resolved its data by cloning a Git
+repository. After replacing that step with a pinned Nix input, the offline
+incremental check finished in 2m 34s. These runs had different cache states,
+so they do not establish a clean-build speedup.

@@ -6,6 +6,10 @@
   BridgeTest history. See the [migration record](docs/UPSTREAM.md).
 - 2026-11-30. Switched to packaged tools where compatible and verified the
   isolated server status paths. See [compatibility](COMPATIBILITY.md).
+- 2026-11-30. Tested merging the protocol 777 Azalea candidate
+  `d3f0ed613c07c9dcf6046271a6b721553ac39034` with the BridgeTest fork.
+  The trial found conflicts in movement, fluids, inventory and recipes.
+  The current dependency pin remains in place.
 
 ## Milestones
 
