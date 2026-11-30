@@ -180,7 +180,9 @@ def main():
     args = parser.parse_args()
     if os.path.sep in args.bridge:
         args.bridge = str(Path(args.bridge).resolve())
-    directory = Path(tempfile.mkdtemp(prefix="pumpkinbridge-"))
+    # Nix develop may remove its own TMPDIR when the shell exits.
+    state_root = os.environ.get("PUMPKINBRIDGE_STATE_ROOT", "/tmp")
+    directory = Path(tempfile.mkdtemp(prefix="pumpkinbridge-", dir=state_root))
     keep = args.keep
     try:
         run(args, directory)

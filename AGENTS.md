@@ -1,0 +1,16 @@
+# Working on PumpkinBridge
+
+- Keep this repository a Git fork of BridgeTest. The canonical `upstream`
+  remote is `https://codeberg.org/l-koehler/bridgetest`. The deployment
+  `origin` remote is `ssh://forgejo@server.local/steve/pumpkin-bridge.git`.
+- Preserve shared ancestry, upstream authorship, notices and licenses. Bring
+  in upstream changes using ordinary Git fetch, merge, rebase or cherry-pick.
+  Keep general BridgeTest improvements separate from Pumpkin-specific changes
+  where practical. Preserve the upstream module layout.
+- Provision project tools and external binaries through the NixOS 26.11
+  flake. Run Cargo and integration commands through `nix develop --command`.
+  Keep Cargo.lock, flake.lock and source pins checked in.
+- Run integration tests against a project-managed, loopback Pumpkin instance.
+  Keep the authoritative world and gameplay state on Pumpkin.
+- Distinguish source compatibility, build results, protocol smoke tests and
+  graphical gameplay verification when recording results in ROADMAP.md.
