@@ -1,9 +1,13 @@
 use super::super::state::MediaState;
 use crate::s2c;
-use crate::s2c::media::lookup_block_mapping;
+use crate::s2c::media::{BlockMapping, MISSING_BLOCK_MAPPING, lookup_block_mapping};
 use crate::utils;
 use azalea::block::BlockState;
-use azalea::registry::builtin::BlockKind;
+use azalea::physics::collision::BlockWithShape;
+use azalea::registry::builtin::{BlockKind, ItemKind};
+use azalea::registry::item::MaxStackSizeExt;
+use azalea::registry::item::components::{Food, MaxDamage};
+use azalea::registry::item::default_components::get_default_component;
 use config::Config;
 use log::*;
 use luanti_protocol::LuantiConnection;
@@ -20,8 +24,7 @@ use luanti_protocol::types::{
     ItemStackUpdate, LiquidType, ParamType, ParamType2, PointabilityType, SColor, SoundSpec,
     TileAnimationParams, TileDef,
 };
-use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use glam::Vec2 as v2f;
 use glam::Vec3 as v3f;
@@ -687,100 +690,34 @@ pub const INTERACTIVE_BLOCKS: &[BlockKind] = &[
     BlockKind::BrownCandleCake,
 ];
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ItemMetadata {
-    id: u32,
-    name: String,
-    stack_size: u8,
-    max_durability: Option<u32>,
-}
-
-#[derive(Deserialize)]
-struct BlockMetadata {
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct FoodMetadata {
-    id: u32,
-}
-
-fn item_metadata() -> (Vec<ItemMetadata>, HashSet<String>, HashSet<u32>) {
-    let items = serde_json::from_str(include_str!(concat!(
-        env!("PUMPKINBRIDGE_ITEM_DATA"),
-        "/items.json"
-    )))
-    .expect("invalid pinned item metadata");
-    let blocks: Vec<BlockMetadata> = serde_json::from_str(include_str!(concat!(
-        env!("PUMPKINBRIDGE_ITEM_DATA"),
-        "/blocks.json"
-    )))
-    .expect("invalid pinned block metadata");
-    let foods: Vec<FoodMetadata> = serde_json::from_str(include_str!(concat!(
-        env!("PUMPKINBRIDGE_ITEM_DATA"),
-        "/foods.json"
-    )))
-    .expect("invalid pinned food metadata");
-    (
-        items,
-        blocks.into_iter().map(|block| block.name).collect(),
-        foods.into_iter().map(|food| food.id).collect(),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pinned_metadata_classifies_items() {
-        let (items, block_names, food_ids) = item_metadata();
-        let item = |name| items.iter().find(|item| item.name == name).unwrap();
-        assert!(block_names.contains(&item("stone").name));
-        assert!(food_ids.contains(&item("apple").id));
-        assert!(item("diamond_pickaxe").max_durability.is_some());
-    }
-}
-
 pub async fn get_item_def_command(media_state: &MediaState) -> ToClientCommand {
-    let (items, block_names, food_ids) = item_metadata();
-
-    let mut mc_name: String;
-    let mut inventory_image: String;
     let mut item_definitions: Vec<ItemDef> = Vec::new();
-    for item in items {
-        let placeable = block_names.contains(&item.name);
-        let edible = food_ids.contains(&item.id);
-        mc_name = format!("minecraft:{}", item.name);
+    for item in (0..=ItemKind::MAX_ID).filter_map(|id| ItemKind::try_from(id).ok()) {
+        if item == ItemKind::Air {
+            continue;
+        }
+        let mc_name = item.to_str();
+        let block = item_block(item);
         // generate inventory image
         // similar logic in utils::texture_from_itemstack (which always needs a
         // real texture string, so it keeps using inventory cubes)
-        if media_state.item_texture_map.contains_key(&mc_name) {
-            inventory_image = media_state
-                .item_texture_map
-                .get(&mc_name)
-                .unwrap()
-                .clone()
-                .to_luanti_safe();
-        } else if placeable {
+        let inventory_image = if let Some(texture) = media_state.item_texture_map.get(mc_name) {
+            texture.to_luanti_safe()
+        } else if block.is_some_and(|block| block.to_str() == mc_name) {
             // no image: the client then renders the node registered under this
             // same name, giving slabs/stairs/nodeboxes their actual shape
-            inventory_image = String::new();
+            String::new()
         } else {
-            inventory_image = lookup_block_mapping(&media_state.block_texture_map, &mc_name, "")
-                .expect("block_texture_map invalid, mapping messed up!")
-                .clone()
-                .to_safe_cube();
-        }
+            lookup_block_mapping(
+                &media_state.block_texture_map,
+                block.map_or(mc_name, |block| block.to_str()),
+                "",
+            )
+            .map(BlockMapping::to_safe_cube)
+            .unwrap_or_else(|| "unknown_item.png".into())
+        };
 
-        item_definitions.push(generate_itemdef(
-            &mc_name,
-            item,
-            inventory_image,
-            edible,
-            placeable,
-        ));
+        item_definitions.push(generate_itemdef(item, inventory_image, block.is_some()));
     }
 
     let alias_definitions: Vec<ItemAlias> = vec![ItemAlias {
@@ -797,19 +734,33 @@ pub async fn get_item_def_command(media_state: &MediaState) -> ToClientCommand {
     }))
 }
 
-fn generate_itemdef(
-    name: &str,
-    item: ItemMetadata,
-    inventory_image: String,
-    is_edible: bool,
-    placeable: bool,
-) -> ItemDef {
-    let stack_max: i16 = item.stack_size as i16;
-    let max_durability = item.max_durability;
+fn item_block(item: ItemKind) -> Option<BlockKind> {
+    Some(match item {
+        ItemKind::Wheat => return None,
+        ItemKind::Redstone => BlockKind::RedstoneWire,
+        ItemKind::String => BlockKind::Tripwire,
+        ItemKind::WheatSeeds => BlockKind::Wheat,
+        ItemKind::BeetrootSeeds => BlockKind::Beetroots,
+        ItemKind::PumpkinSeeds => BlockKind::PumpkinStem,
+        ItemKind::MelonSeeds => BlockKind::MelonStem,
+        ItemKind::Carrot => BlockKind::Carrots,
+        ItemKind::Potato => BlockKind::Potatoes,
+        ItemKind::CocoaBeans => BlockKind::Cocoa,
+        ItemKind::SweetBerries => BlockKind::SweetBerryBush,
+        ItemKind::GlowBerries => BlockKind::CaveVines,
+        ItemKind::TorchflowerSeeds => BlockKind::TorchflowerCrop,
+        ItemKind::PitcherPod => BlockKind::PitcherCrop,
+        _ => return item.to_str().parse().ok(),
+    })
+}
+
+fn generate_itemdef(item: ItemKind, inventory_image: String, placeable: bool) -> ItemDef {
+    let stack_max = item.max_stack_size() as i16;
+    let is_edible = get_default_component::<Food>(item).is_some();
     let mut groups: Vec<(String, i16)> = Vec::new();
 
     let mut item_type: ItemType = ItemType::Craft;
-    if max_durability.is_some() {
+    if get_default_component::<MaxDamage>(item).is_some() {
         item_type = ItemType::Tool;
     } else if placeable {
         item_type = ItemType::Node;
@@ -828,7 +779,7 @@ fn generate_itemdef(
     ItemDef {
         version: 6, // https://github.com/minetest/minetest/blob/master/src/itemdef.cpp#L192
         item_type: item_type.clone(),
-        name: String::from(name),
+        name: item.to_str().into(),
         description: String::from(""),
         inventory_image: ItemImageDef::plain(inventory_image.clone()),
         wield_image: ItemImageDef::plain(inventory_image),
@@ -859,6 +810,82 @@ fn generate_itemdef(
         pointabilities: types::Option16::None,
         wear_bar_params: None,
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_777_registry_supplies_item_definitions() {
+        assert_eq!(azalea::protocol::packets::PROTOCOL_VERSION, 777);
+        let planks = ItemKind::PoplarPlanks;
+        let block = planks.to_str().parse::<BlockKind>().unwrap();
+        assert_eq!(block, BlockKind::PoplarPlanks);
+        let planks = generate_itemdef(planks, String::new(), true);
+        assert_eq!(planks.name, "minecraft:poplar_planks");
+        assert_eq!(planks.item_type, ItemType::Node);
+        let apple = generate_itemdef(ItemKind::Apple, String::new(), false);
+        assert!(apple.usable);
+        let pickaxe = generate_itemdef(ItemKind::DiamondPickaxe, String::new(), false);
+        assert_eq!(pickaxe.item_type, ItemType::Tool);
+        assert_eq!(pickaxe.stack_max, 1);
+    }
+
+    #[test]
+    fn items_with_different_block_names_remain_placeable() {
+        assert_eq!(
+            item_block(ItemKind::Redstone),
+            Some(BlockKind::RedstoneWire)
+        );
+        assert_eq!(item_block(ItemKind::WheatSeeds), Some(BlockKind::Wheat));
+        assert_eq!(item_block(ItemKind::Wheat), None);
+        assert_eq!(
+            item_block(ItemKind::SweetBerries),
+            Some(BlockKind::SweetBerryBush)
+        );
+        assert_eq!(item_block(ItemKind::Apple), None);
+    }
+
+    #[test]
+    fn placeholder_collision_matches_empty_full_and_partial_blocks() {
+        assert!(!placeholder_collision(BlockKind::Wheat.into()).0);
+        assert!(matches!(
+            placeholder_collision(BlockKind::Stone.into()),
+            (true, types::NodeBox::Regular)
+        ));
+        let (walkable, collision) = placeholder_collision(BlockKind::OakSlab.into());
+        assert!(walkable && matches!(collision, types::NodeBox::Fixed(_)));
+    }
+}
+
+fn placeholder_collision(state: BlockState) -> (bool, types::NodeBox) {
+    let shape = state.base_collision_shape();
+    if shape.is_empty() {
+        return (false, types::NodeBox::Regular);
+    }
+    if state.is_collision_shape_full() {
+        return (true, types::NodeBox::Regular);
+    }
+    // Minecraft shape coordinates are corner-relative and Luanti's are
+    // center-relative, with the X axis mirrored by this bridge.
+    let fixed = shape
+        .to_aabbs()
+        .into_iter()
+        .map(|bounds| types::aabb3f {
+            min_edge: v3f::new(
+                5.0 - 10.0 * bounds.max.x as f32,
+                10.0 * bounds.min.y as f32 - 5.0,
+                10.0 * bounds.min.z as f32 - 5.0,
+            ),
+            max_edge: v3f::new(
+                5.0 - 10.0 * bounds.min.x as f32,
+                10.0 * bounds.max.y as f32 - 5.0,
+                10.0 * bounds.max.z as f32 - 5.0,
+            ),
+        })
+        .collect();
+    (true, types::NodeBox::Fixed(types::NodeBoxFixed { fixed }))
 }
 
 // node def stuff
@@ -1080,11 +1107,8 @@ pub fn generate_contentfeature(
     let climbable = info.is_some_and(|i| i.climbable);
     let glasslike = info.is_some_and(|i| i.glasslike);
 
-    let Some(texture) = lookup_block_mapping(&media_state.block_texture_map, mc_name, variant_key)
-    else {
-        error!("Block texture not mapped to path: {mc_name} [{variant_key}]");
-        std::process::exit(1)
-    };
+    let mapping = lookup_block_mapping(&media_state.block_texture_map, mc_name, variant_key);
+    let texture = mapping.unwrap_or(&MISSING_BLOCK_MAPPING);
 
     let cutout = texture.cutout || info.is_some_and(|i| i.cutout);
 
@@ -1125,10 +1149,20 @@ pub fn generate_contentfeature(
         tiledef_sides[0].name.push_str(&colorize);
         tiledef_sides[1].name.push_str(&colorize);
     }
-    let walkable = matches!(
-        drawtype,
-        DrawType::GlassLike | DrawType::NodeBox | DrawType::Normal | DrawType::AllFacesOptional
-    );
+    let (walkable, collision_box) = if mapping.is_none() {
+        placeholder_collision(state)
+    } else {
+        (
+            matches!(
+                drawtype,
+                DrawType::GlassLike
+                    | DrawType::NodeBox
+                    | DrawType::Normal
+                    | DrawType::AllFacesOptional
+            ),
+            texture.nodebox.clone(),
+        )
+    };
     let bool_pointable = drawtype != DrawType::AirLike && drawtype != DrawType::Liquid;
     let mut pointable = PointabilityType::PointableNot;
     if (bool_pointable) {
@@ -1187,7 +1221,7 @@ pub fn generate_contentfeature(
         floodable: false,
         node_box: texture.nodebox.clone(),
         selection_box: texture.nodebox.clone(),
-        collision_box: texture.nodebox.clone(),
+        collision_box,
         sound_footstep: sound_placeholder.clone(),
         sound_dig: sound_placeholder.clone(),
         sound_dug: sound_placeholder.clone(),

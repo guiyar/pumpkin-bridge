@@ -7,10 +7,10 @@ default-run = "bridgetest"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-azalea = { git = "https://github.com/l-koehler/azalea", rev = "c5e645e47b00f31fd1ead5e08bcee3ee750526ff" }
-azalea-language = { git = "https://github.com/l-koehler/azalea", rev = "c5e645e47b00f31fd1ead5e08bcee3ee750526ff" }
+azalea = { git = "https://github.com/azalea-rs/azalea", rev = "d3f0ed613c07c9dcf6046271a6b721553ac39034" }
+azalea-language = { git = "https://github.com/azalea-rs/azalea", rev = "d3f0ed613c07c9dcf6046271a6b721553ac39034" }
 # needed directly for #[derive(Component)], must match azalea
-bevy_ecs = { version = "0.19.0", default-features = false, features = ["multi_threaded"] }
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["multi_threaded"] }
 
 luanti-protocol = { git = "https://github.com/l-koehler/luanti-rs", rev = "127f3900e2ad43396870d4a81b41b2fdc86de2f6" }
 luanti-core     = { git = "https://github.com/l-koehler/luanti-rs", rev = "127f3900e2ad43396870d4a81b41b2fdc86de2f6" }
@@ -21,7 +21,7 @@ chrono = "^0.4.45"
 config = "^0.15.25"
 dirs = "^6.0.0"
 sha1 = "^0.11.0"
-tokio = "^1.53.1"
+tokio = "^1.54.1"
 rand = "0.10.2"
 tokio-stream = "^0.1.19"
 bimap = "^0.6.3"
@@ -32,5 +32,5 @@ env_logger = "^0.11.11"
 clap = "^4.6.6"
 
 [build-dependencies]
-azalea-registry = { git = "https://github.com/l-koehler/azalea", rev = "c5e645e47b00f31fd1ead5e08bcee3ee750526ff" }
+azalea-registry = { git = "https://github.com/azalea-rs/azalea", rev = "d3f0ed613c07c9dcf6046271a6b721553ac39034" }
 serde_json = "^1.0.151"

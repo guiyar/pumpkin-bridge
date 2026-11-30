@@ -2,10 +2,10 @@ use crate::state;
 use crate::utils;
 use azalea::BlockPos;
 use azalea::block::BlockState;
-use azalea::entity::particle::Particle;
 use azalea::protocol::packets::game::ClientboundLevelParticles;
 use azalea::protocol::packets::game::c_level_event::ClientboundLevelEvent;
 use azalea::registry::builtin::BlockKind;
+use azalea::registry::holder::particle::Particle;
 use glam::Vec3 as v3f;
 use log::*;
 use luanti_core::MapNode;
@@ -20,17 +20,7 @@ use luanti_protocol::{
 use rand::RngExt;
 
 pub async fn level_particles(packet_data: &ClientboundLevelParticles, conn: &mut LuantiConnection) {
-    let ClientboundLevelParticles {
-        override_limiter: _,
-        always_show: _,
-        pos,
-        x_dist: _,
-        y_dist: _,
-        z_dist: _,
-        max_speed: _,
-        count: _,
-        particle,
-    } = packet_data;
+    let ClientboundLevelParticles { pos, particle, .. } = packet_data;
     let (texture_str, size) = match (*particle) {
         Particle::AngryVillager => ("particle-angry.png", 1.0),
         // skip item lookup stuff
@@ -38,8 +28,8 @@ pub async fn level_particles(packet_data: &ClientboundLevelParticles, conn: &mut
         | Particle::BlockMarker(_)
         | Particle::FallingDust(_)
         | Particle::DustPlume
-        | Particle::DustPillar
-        | Particle::BlockCrumble
+        | Particle::DustPillar(_)
+        | Particle::BlockCrumble(_)
         | Particle::Item(_)
         | Particle::ItemSlime
         | Particle::ItemCobweb
@@ -56,7 +46,7 @@ pub async fn level_particles(packet_data: &ClientboundLevelParticles, conn: &mut
         Particle::CopperFireFlame => ("particle-copper_fire_flame.png", 1.0),
         Particle::Crit => ("particle-critical_hit.png", 1.0),
         Particle::DamageIndicator => ("particle-damage.png", 1.0),
-        Particle::DragonBreath => ("particle-generic_5.png", 1.0),
+        Particle::DragonBreath(_) => ("particle-generic_5.png", 1.0),
         Particle::DrippingLava
         | Particle::DrippingWater
         | Particle::DrippingHoney
@@ -76,7 +66,7 @@ pub async fn level_particles(packet_data: &ClientboundLevelParticles, conn: &mut
         }
         Particle::FallingWater => ("particle-drip_fall.png", 1.0),
         Particle::Dust(_) | Particle::DustColorTransition(_) => ("particle-generic_7.png", 1.0),
-        Particle::Effect | Particle::EntityEffect(_) => ("particle-effect_7.png", 1.0),
+        Particle::Effect(_) | Particle::EntityEffect(_) => ("particle-effect_7.png", 1.0),
         // screen overlay in vanilla, no proper particle
         Particle::ElderGuardian => ("particle-generic_0.png", 1.0),
         Particle::EnchantedHit => ("particle-enchanted_hit.png", 1.0),
@@ -92,22 +82,25 @@ pub async fn level_particles(packet_data: &ClientboundLevelParticles, conn: &mut
         Particle::Infested => ("particle-infested.png", 1.0),
         Particle::CherryLeaves => ("particle-cherry_0.png", 1.0),
         Particle::PaleOakLeaves => ("particle-pale_oak_0.png", 1.0),
-        Particle::TintedLeaves => ("particle-leaf_0.png", 1.0),
+        Particle::TintedLeaves(_)
+        | Particle::RedPoplarLeaves
+        | Particle::OrangePoplarLeaves
+        | Particle::YellowPoplarLeaves => ("particle-leaf_0.png", 1.0),
         Particle::SculkSoul => ("particle-sculk_soul_0.png", 1.0),
         Particle::SculkCharge(_) => ("particle-sculk_charge_0.png", 1.0),
         Particle::SculkChargePop => ("particle-sculk_charge_pop_0.png", 1.0),
         Particle::SoulFireFlame => ("particle-soul_fire_flame.png", 1.0),
         Particle::Soul => ("particle-soul_0.png", 1.0),
-        Particle::Flash => ("particle-flash.png", 1.0),
+        Particle::Flash(_) => ("particle-flash.png", 1.0),
         Particle::HappyVillager
         | Particle::Composter
         | Particle::EggCrack
         | Particle::PauseMobGrowth
         | Particle::ResetMobGrowth => ("particle-glint.png", 1.0),
         Particle::Heart => ("particle-heart.png", 1.0),
-        Particle::InstantEffect | Particle::Witch => ("particle-spell_7.png", 1.0),
+        Particle::InstantEffect(_) | Particle::Witch => ("particle-spell_7.png", 1.0),
         Particle::Vibration(_) => ("particle-vibration.png", 1.0),
-        Particle::Trail | Particle::Portal | Particle::ReversePortal => {
+        Particle::Trail(_) | Particle::Portal | Particle::ReversePortal => {
             ("particle-generic_0.png", 1.0)
         }
         Particle::LargeSmoke

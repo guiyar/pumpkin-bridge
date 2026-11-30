@@ -1,8 +1,8 @@
 use azalea::container::ContainerHandle;
-use azalea::inventory::ItemStack;
 use azalea::protocol::packets::game::c_merchant_offers::MerchantOffer;
 use azalea::protocol::packets::game::c_update_recipes::SingleInputEntry;
 use azalea::registry::builtin::{ItemKind, MenuKind};
+use azalea::registry::item::ItemStack;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

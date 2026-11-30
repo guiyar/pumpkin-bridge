@@ -80,7 +80,7 @@ async fn start_client_handler(settings: Config) {
 fn load_config() -> Config {
     let command_line_matches = clap::Command::new("pumpkinbridge")
         .version("0.1.0")
-        .about("Proxy between a Luanti protocol 52 client and a Minecraft Java 26.2 server")
+        .about("Proxy between a Luanti protocol 52 client and a Minecraft Java 26.3 server")
         .arg(
             Arg::new("config")
                 .long("config")

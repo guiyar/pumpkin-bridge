@@ -57,9 +57,9 @@ pub async fn process(
                 )
                 .await
             }
-            ClientboundGamePacket::SystemChat(message) => {
-                s2c::chat::send_sys_message(luanti_conn, &message).await
-            }
+            ClientboundGamePacket::SystemChat(_)
+            | ClientboundGamePacket::PlayerChat(_)
+            | ClientboundGamePacket::DisguisedChat(_) => (),
             ClientboundGamePacket::PlayerPosition(playerpos_packet) => {
                 s2c::player::set_player_pos(&playerpos_packet, luanti_conn, &mut proxy_state.player)
                     .await

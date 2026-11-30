@@ -106,21 +106,29 @@ def verify_traversal(pumpkin, bridge, client, directory, timeout):
     ), "round-trip chat echoed by Pumpkin")
     print("Chat reached Pumpkin and its broadcast returned to Luanti", flush=True)
 
+    def wait_for_teleport(y, z):
+        wait_for(client, timeout, lambda: re.search(
+            rf"TOCLIENT_MOVE_PLAYER pos=\(-170(?:\.0+)?,\s*{y}(?:\.0+)?,\s*{z}(?:\.0+)?\)",
+            client_log.read_text(errors="replace"),
+        ), f"Luanti applying Pumpkin's teleport to wire coordinates (-170, {y}, {z})")
+
     # Visit both chunks in spectator mode before the survival movement check.
     command("gamemode spectator BridgeSmoke")
-    for chunk_z, z in [(3, 48.5), (2, 47.5)]:
-        command(f"tp BridgeSmoke 16.5 100 {z} 0 0")
+    for chunk_z, z, wire_z in [(3, 48.5, 480), (2, 47.5, 470)]:
+        command(f"tp BridgeSmoke 16.5 170 {z} 0 0")
+        wait_for_teleport(1695, wire_z)
         expected = f"Replacing chunk at ChunkPos {{ x: 1, z: {chunk_z} }}"
         wait_for(bridge, timeout, lambda: expected in bridge_log.read_text(errors="replace"),
                  f"the bridge loading chunk (1, {chunk_z})")
 
+    # A platform makes the traversal independent of terrain generation changes.
+    command("fill 16 160 44 19 160 55 minecraft:stone")
+    wait_for(pumpkin, timeout, lambda: re.search(
+        r"48 blocks filled|filled 48 blocks?", server_log.read_text(errors="replace"), re.IGNORECASE,
+    ), "Pumpkin creating the traversal platform")
     command("gamemode survival BridgeSmoke")
-    # This fixed-seed grass strip is level at y=64 on both sides of z=48.
-    command("tp BridgeSmoke 16.5 65 47.5 0 0")
-    wait_for(client, timeout, lambda: re.search(
-        r"TOCLIENT_MOVE_PLAYER pos=\(-170(?:\.0+)?,\s*645(?:\.0+)?,\s*470(?:\.0+)?\)",
-        client_log.read_text(errors="replace"),
-    ), "Luanti applying Pumpkin's teleport")
+    command("tp BridgeSmoke 16.5 161 47.5 0 0")
+    wait_for_teleport(1605, 470)
     print("Luanti applied Pumpkin's teleport", flush=True)
     command("say pumpkinbridge-start-walking")
     wait_for(client, timeout, lambda: "traversal fixture enabled automatic walking" in
@@ -130,7 +138,10 @@ def verify_traversal(pumpkin, bridge, client, directory, timeout):
 
     def crossed_chunk():
         nonlocal next_probe
-        if "CHAT: [Server] pumpkinbridge-chunk-crossed" in client_log.read_text(errors="replace"):
+        if re.search(
+            r"CHAT: (?:\[Server\]|<Server>) pumpkinbridge-chunk-crossed",
+            client_log.read_text(errors="replace"),
+        ):
             return True
         if bridge.poll() is not None:
             raise RuntimeError("The bridge exited before the crossing")
@@ -138,7 +149,7 @@ def verify_traversal(pumpkin, bridge, client, directory, timeout):
         if now >= next_probe:
             # The selector's near edge is inside the destination chunk so that
             # the player bounding box cannot match from the starting side.
-            command("execute if entity @a[name=BridgeSmoke,x=16,y=65,z=49,dx=0,dy=0,dz=5]"
+            command("execute if entity @a[name=BridgeSmoke,x=16,y=161,z=49,dx=0,dy=0,dz=5]"
                     " run say pumpkinbridge-chunk-crossed")
             next_probe = now + 0.5
         return False
@@ -187,6 +198,9 @@ enabled = false
 
 [commands]
 use_tty = false
+
+[telemetry]
+enabled = false
 """)
     (directory / "bridge.toml").write_text("[net]\nlocal_only = true\n")
     environment = {**os.environ, "XDG_DATA_HOME": str(directory / "data"),
@@ -194,7 +208,7 @@ use_tty = false
                    "XDG_CACHE_HOME": str(directory / "cache"),
                    "LUANTI_USER_PATH": str(directory / "luanti-user"),
                    "RUST_LOG": "info"}
-    bridge_environment = {**environment, "RUST_LOG": "bridgetest=debug"}
+    bridge_environment = {**environment, "RUST_LOG": os.environ.get("RUST_LOG", "bridgetest=debug")}
     if args.mode == "traversal":
         bridge_environment["RUST_LOG"] += ",azalea_world::chunk::partial=debug"
     with contextlib.ExitStack() as stack:
@@ -275,7 +289,7 @@ def main():
     parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal"])
     parser.add_argument("--bridge", default="pumpkinbridge")
     parser.add_argument("--minecraft-port", type=int, default=0)
-    parser.add_argument("--java-protocol", type=int, choices=(776, 777), default=776)
+    parser.add_argument("--java-protocol", type=int, choices=(776, 777), default=777)
     parser.add_argument("--luanti-port", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--keep", action="store_true")

@@ -335,11 +335,7 @@ pub async fn entity_setpos(
     packet_data: &ClientboundMoveEntityPos,
     entity_state: &mut state::EntityState,
 ) {
-    let ClientboundMoveEntityPos {
-        entity_id,
-        delta: _,
-        on_ground: _,
-    } = packet_data;
+    let ClientboundMoveEntityPos { entity_id, .. } = packet_data;
     entity_state.entities_update_scheduled.push(*entity_id);
 }
 
@@ -411,11 +407,7 @@ pub fn entity_sync(
     packet_data: &ClientboundEntityPositionSync,
     entity_state: &mut state::EntityState,
 ) {
-    let ClientboundEntityPositionSync {
-        id,
-        values: _,
-        on_ground: _,
-    } = packet_data;
+    let ClientboundEntityPositionSync { id, .. } = packet_data;
     entity_state.entities_update_scheduled.push(*id);
 }
 

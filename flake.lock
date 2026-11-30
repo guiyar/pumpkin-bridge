@@ -35,23 +35,6 @@
         "url": "https://codeberg.org/mineclonia/mineclonia"
       }
     },
-    "minecraft-data": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1785226926,
-        "narHash": "sha256-48nuLSnugOuoVM0wADMrULX1bGbyta0ZSR0FWW9jWq0=",
-        "owner": "PrismarineJS",
-        "repo": "minecraft-data",
-        "rev": "58d24389309b26db59454cf8b7813ad688beeb55",
-        "type": "github"
-      },
-      "original": {
-        "owner": "PrismarineJS",
-        "repo": "minecraft-data",
-        "rev": "58d24389309b26db59454cf8b7813ad688beeb55",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1795925868,
@@ -72,7 +55,6 @@
       "inputs": {
         "luanti-src": "luanti-src",
         "mineclonia-src": "mineclonia-src",
-        "minecraft-data": "minecraft-data",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay"
       }

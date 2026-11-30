@@ -23,11 +23,16 @@ username. Use the Microsoft account flow for an upstream requiring online mode.
 
 ## Local integration tests
 
+Use Cargo's persistent `target/` directory during development. A source
+edit can reuse the release dependencies. Use `nix build` to validate the
+sandboxed distribution package.
+
 ```sh
-nix develop .#integration --command python3 scripts/local-test.py status
-nix develop .#integration --command python3 scripts/local-test.py manual --bridge ./result/bin/pumpkinbridge --keep
-nix develop .#integration --command python3 scripts/local-test.py smoke --bridge ./result/bin/pumpkinbridge
-nix develop .#integration --command xvfb-run -a python3 scripts/local-test.py traversal --bridge ./result/bin/pumpkinbridge
+nix develop --command cargo build --release --locked
+nix develop --command python3 scripts/local-test.py status
+nix develop --command python3 scripts/local-test.py manual --bridge ./target/release/bridgetest --keep
+nix develop --command python3 scripts/local-test.py smoke --bridge ./target/release/bridgetest
+nix develop --command xvfb-run -a python3 scripts/local-test.py traversal --bridge ./target/release/bridgetest
 ```
 
 The harness starts an offline-mode Pumpkin instance on loopback with a fixed

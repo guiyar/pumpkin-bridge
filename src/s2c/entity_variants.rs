@@ -1,9 +1,7 @@
 use azalea::Client;
 use azalea::block::BlockState;
-use azalea::core::data_registry::ResolvableDataRegistry;
 use azalea::ecs::entity::Entity;
 use azalea::entity::metadata;
-use azalea::registry::DataRegistryKey;
 use azalea::registry::builtin::{BlockKind, EntityKind};
 use log::warn;
 
@@ -87,22 +85,22 @@ fn get_variant(mc_client: &Client, entity: Entity, kind: EntityKind) -> Option<S
     match kind {
         EntityKind::Wolf => mc_client
             .get_entity_component::<metadata::WolfVariant>(entity)
-            .and_then(|c| registry_variant_name(mc_client, c.0)),
+            .map(|c| c.0.into_ident().path().to_owned()),
         EntityKind::Cat => mc_client
             .get_entity_component::<metadata::CatVariant>(entity)
-            .and_then(|c| registry_variant_name(mc_client, c.0)),
+            .map(|c| c.0.into_ident().path().to_owned()),
         EntityKind::Cow => mc_client
             .get_entity_component::<metadata::CowVariant>(entity)
-            .and_then(|c| registry_variant_name(mc_client, c.0)),
+            .map(|c| c.0.into_ident().path().to_owned()),
         EntityKind::Chicken => mc_client
             .get_entity_component::<metadata::ChickenVariant>(entity)
-            .and_then(|c| registry_variant_name(mc_client, c.0)),
+            .map(|c| c.0.into_ident().path().to_owned()),
         EntityKind::Frog => mc_client
             .get_entity_component::<metadata::FrogVariant>(entity)
-            .and_then(|c| registry_variant_name(mc_client, c.0)),
+            .map(|c| c.0.into_ident().path().to_owned()),
         EntityKind::Pig => mc_client
             .get_entity_component::<metadata::PigVariant>(entity)
-            .and_then(|c| registry_variant_name(mc_client, c.0)),
+            .map(|c| c.0.into_ident().path().to_owned()),
         EntityKind::Mooshroom => mc_client
             .get_entity_component::<metadata::MooshroomKind>(entity)
             .and_then(|c| raw_int_variant_name(kind, c.0)),
@@ -223,19 +221,6 @@ fn raw_int_variant_name(kind: EntityKind, value: i32) -> Option<String> {
         },
         _ => None,
     }
-}
-
-/// resolve ECS (WolfVariant, CatVariant) to its name ("black", "siamese")
-/// Needs to match entity_variants file
-fn registry_variant_name<R: ResolvableDataRegistry>(
-    mc_client: &Client,
-    value: R,
-) -> Option<String> {
-    mc_client
-        .resolve_registry_key(&value)
-        .ok()
-        .flatten()
-        .map(|key| key.into_ident().path().to_string())
 }
 
 /// Compose one texture slot [base_or_empty, overlay, overlay, ...] onto an accumulated string for that slot

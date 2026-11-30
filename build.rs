@@ -1,4 +1,3 @@
-use azalea_registry::Registry;
 use azalea_registry::builtin::EntityKind;
 use std::collections::HashMap;
 
@@ -13,14 +12,12 @@ fn main() {
     let entries: HashMap<String, serde_json::Value> =
         serde_json::from_str(&data).expect("extra_data/entity_info.json is invalid");
 
-    let mut id = 0u32;
-    while let Some(kind) = EntityKind::from_u32(id) {
+    for kind in (0..=EntityKind::MAX_ID).filter_map(|id| EntityKind::try_from(id).ok()) {
         if !entries.contains_key(kind.to_str()) {
             println!(
                 "cargo:warning=extra_data/entity_info.json has no entry for {} (falls back to \"_default\")",
                 kind.to_str()
             );
         }
-        id += 1;
     }
 }

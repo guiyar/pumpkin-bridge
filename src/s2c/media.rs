@@ -15,6 +15,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 // Helpers for our various stored data
 fn data_root() -> PathBuf {
@@ -259,6 +260,23 @@ pub struct BlockMapping {
     // true if any face texture has alpha transparency
     pub cutout: bool,
 }
+
+pub static MISSING_BLOCK_MAPPING: LazyLock<BlockMapping> = LazyLock::new(|| BlockMapping {
+    textures: [
+        Direction::Up,
+        Direction::Down,
+        Direction::North,
+        Direction::South,
+        Direction::East,
+        Direction::West,
+    ]
+    .into_iter()
+    .map(|direction| (direction, LuantiTexture::from_string("unknown_node.png")))
+    .collect(),
+    drawtype: DrawType::Normal,
+    nodebox: NodeBox::Regular,
+    cutout: false,
+});
 
 // gets the variant whose keys "prop=val" pairs are all satisfied by the state_key pairs
 // (a stored key may omit properties Mojang's own blockstate JSON never mentions)

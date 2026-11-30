@@ -15,10 +15,6 @@
       url = "git+https://codeberg.org/mineclonia/mineclonia?ref=refs/heads/main&rev=a7cfd9e89cd444e0add7264312d92848862ed892";
       flake = false;
     };
-    minecraft-data = {
-      url = "github:PrismarineJS/minecraft-data/58d24389309b26db59454cf8b7813ad688beeb55";
-      flake = false;
-    };
   };
 
   outputs =
@@ -27,7 +23,6 @@
       rust-overlay,
       luanti-src,
       mineclonia-src,
-      minecraft-data,
       ...
     }:
     let
@@ -44,7 +39,6 @@
         cargo = rust;
         rustc = rust;
       };
-      itemData = "${minecraft-data}/data/pc/26.1";
       textures =
         pkgs.runCommand "pumpkinbridge-mineclonia-textures"
           {
@@ -80,13 +74,10 @@
           pkgs.pkg-config
           pkgs.makeWrapper
         ];
-        env.PUMPKINBRIDGE_ITEM_DATA = itemData;
         postInstall = ''
           mv "$out/bin/bridgetest" "$out/bin/pumpkinbridge"
           wrapProgram "$out/bin/pumpkinbridge" \
             --set-default PUMPKINBRIDGE_TEXTURES "${textures}/textures"
-          install -Dm644 ${minecraft-data}/README.md \
-            "$out/share/doc/pumpkinbridge/minecraft-data-README.md"
         '';
         meta.mainProgram = "pumpkinbridge";
       };
@@ -132,10 +123,11 @@
             xvfb-run
             xdotool
             tcpdump
+            tmux
           ];
           RUST_SRC_PATH = "${rust}/lib/rustlib/src/rust/library";
+          CARGO_PROFILE_RELEASE_INCREMENTAL = "true";
           PUMPKINBRIDGE_TEXTURES = "${textures}/textures";
-          PUMPKINBRIDGE_ITEM_DATA = itemData;
         };
     in
     {
@@ -150,10 +142,9 @@
             pkgs.python3
           ];
           RUST_SRC_PATH = "${rust}/lib/rustlib/src/rust/library";
-          PUMPKINBRIDGE_ITEM_DATA = itemData;
+          CARGO_PROFILE_RELEASE_INCREMENTAL = "true";
         };
         default = integrationShell pkgs.pumpkin pkgs.luanti;
-        integration = integrationShell baselinePumpkin pkgs.luanti;
         baseline = integrationShell baselinePumpkin baselineLuanti;
       };
 

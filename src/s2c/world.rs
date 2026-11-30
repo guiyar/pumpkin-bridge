@@ -29,7 +29,7 @@ use azalea::protocol::packets::game::{
     c_light_update::{ClientboundLightUpdate, ClientboundLightUpdatePacketData},
     c_set_time::ClientboundSetTime,
 };
-use azalea::registry::DataRegistry;
+use azalea::registry::data::WorldClock;
 
 use std::io::Cursor;
 
@@ -269,7 +269,7 @@ pub async fn send_level_chunk(
     } = packet_data;
     let ClientboundLevelChunkPacketData {
         heightmaps: chunk_heightmaps,
-        data: chunk_data,
+        buffer: chunk_data,
         block_entities: _,
     } = chunk_packet_data;
 
@@ -277,9 +277,10 @@ pub async fn send_level_chunk(
     // send chunk to the MT client
     let mut nodearr: [BlockState; 4096] = [BlockState::AIR; 4096];
     // for each y level (mc chunks go from top to bottom, while mt chunks are 16 nodes high)
-    let mut chunk_data_cursor = Cursor::new(chunk_data.as_slice());
+    let mut chunk_data_cursor = Cursor::new(chunk_data.as_ref().as_ref());
     let dimension_height: u16 = i16::abs_diff(y_bounds.0, y_bounds.1);
     let mc_chunk: Chunk = Chunk::read_with_dimension_height(
+        Default::default(),
         &mut chunk_data_cursor,
         dimension_height.into(),
         y_bounds.0.into(),
@@ -419,8 +420,7 @@ pub async fn set_time(
         clock_updates,
     } = source_packet;
 
-    // use overworld world clock specifically (ID 0)
-    if let Some((_clock_id, clock)) = clock_updates.iter().find(|(id, _)| id.protocol_id() == 0) {
+    if let Some(clock) = clock_updates.get(&WorldClock::Overworld) {
         time_state.clock_total = clock.total_ticks;
         time_state.anchor_game_time = *game_time;
     }
@@ -470,7 +470,9 @@ pub async fn blockupdate(
         node: utils::state_to_node(*block_state, cave_air_glow, light, media_state),
         keep_metadata: false,
     }));
-    conn.send(addnodecommand).unwrap();
+    if conn.send(addnodecommand).is_err() {
+        return;
+    }
     s2c::particles::sync_block_spawner(
         *pos,
         BlockKind::from(*block_state),

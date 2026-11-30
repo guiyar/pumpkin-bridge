@@ -10,15 +10,15 @@ use luanti_protocol::types::{InventoryEntry, InventoryList, ItemStack, ItemStack
 
 use azalea::Client;
 use azalea::entity::inventory::Inventory as InventoryComponent;
-use azalea::inventory;
 use azalea::registry::builtin::MenuKind;
+use azalea::registry::item;
 
 use azalea::protocol::packets::game::c_container_set_content::ClientboundContainerSetContent;
 use azalea::protocol::packets::game::c_set_cursor_item::ClientboundSetCursorItem;
 
 pub async fn update_inventory(
     conn: &mut LuantiConnection,
-    to_change: Vec<(String, Vec<inventory::ItemStack>)>,
+    to_change: Vec<(String, Vec<item::ItemStack>)>,
 ) {
     let mut entries: Vec<InventoryEntry> = vec![];
     let mut changed_fields: Vec<String> = vec![];
@@ -27,7 +27,7 @@ pub async fn update_inventory(
         let mut field_items: Vec<ItemStackUpdate> = vec![];
         for item in field.1 {
             match item {
-                inventory::ItemStack::Present(ref slot_data) => {
+                item::ItemStack::Present(ref slot_data) => {
                     field_items.push(ItemStackUpdate::Item(ItemStack {
                         name: slot_data.kind.to_string(),
                         count: slot_data.count as u16,
@@ -37,7 +37,7 @@ pub async fn update_inventory(
                         },
                     }));
                 }
-                inventory::ItemStack::Empty => field_items.push(ItemStackUpdate::Empty),
+                item::ItemStack::Empty => field_items.push(ItemStackUpdate::Empty),
             }
         }
         entries.push(InventoryEntry::Update {
@@ -99,7 +99,9 @@ pub async fn refresh_inv(
     container: &mut Option<state::ContainerState>,
     force_full: bool,
 ) {
-    let menu = mc_client.menu().unwrap();
+    let Some(menu) = inventory_menu(mc_client) else {
+        return;
+    };
     // option lists derive from stonecutter_input/loom_patterns, reshow the formspec when relevant slots change
     let mut slots = s2c::containers::container_slot_lists(&menu).unwrap_or_else(|| {
         // fields of the player's own inventory needing a update
@@ -163,4 +165,24 @@ pub async fn refresh_inv(
             s2c::containers::reshow_formspec(mc_client, luanti_conn, container, recipes);
         }
     }
+}
+
+fn inventory_menu(mc_client: &Client) -> Option<azalea::inventory::Menu> {
+    // Azalea can remove inventory state before delivering Disconnect.
+    mc_client.menu().ok()
+}
+
+#[cfg(test)]
+#[test]
+fn inventory_refresh_skips_removed_component() {
+    let mut ecs = bevy_ecs::world::World::new();
+    let entity = ecs.spawn(InventoryComponent::default()).id();
+    let client = Client::new(entity, std::sync::Arc::new(ecs.into()));
+    assert!(inventory_menu(&client).is_some());
+    client
+        .ecs
+        .write()
+        .entity_mut(entity)
+        .remove::<InventoryComponent>();
+    assert!(inventory_menu(&client).is_none());
 }

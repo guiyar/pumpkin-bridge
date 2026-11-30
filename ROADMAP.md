@@ -6,19 +6,20 @@
   BridgeTest history. See the [migration record](docs/UPSTREAM.md).
 - 2026-11-30. Switched to packaged tools where compatible and verified the
   isolated server status paths. See [compatibility](COMPATIBILITY.md).
-- 2026-11-30. Tested merging the protocol 777 Azalea candidate
-  `d3f0ed613c07c9dcf6046271a6b721553ac39034` with the BridgeTest fork.
-  The trial found conflicts in movement, fluids, inventory and recipes.
-  The current dependency pin remains in place.
+- 2026-11-30. Moved to upstream Azalea for protocol 777 after the merge
+  trial with the 776 fork found conflicts in movement, fluids, inventory and
+  recipes. The port reuses upstream registry types for items and recipes.
 - 2026-11-30. Built and tested the release package in the Nix sandbox.
   The [graphical traversal result](COMPATIBILITY.md) satisfies the M1
-  connection criterion for the pinned pair.
+  connection criterion for the historical 776 pair.
+- 2026-12-01. Passed the [stock-client traversal](COMPATIBILITY.md) on 777.
+  See the [Azalea fork audit](docs/UPSTREAM.md#azalea-fork-audit)
+  for the remaining swimming parity work.
 
 ## Milestones
 
 - M0. Complete the unmodified BridgeTest release build and baseline metrics.
-- M1. Complete for the pinned pair. Porting the Java client to protocol 777
-  remains follow-up work to retire the historical Pumpkin override.
+- M1. Ground traversal verified on 776 and 777. Swimming parity remains open.
 - M2. Expand the curated Mineclonia texture subset to nodes, items, entities,
   geometry and sounds. Measure coverage and reproducibility.
 - M3. Verify and improve basic survival transactions against Pumpkin.

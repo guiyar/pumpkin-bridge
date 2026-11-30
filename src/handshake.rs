@@ -127,10 +127,12 @@ pub async fn handshake(
         .map_err(|error| format!("Minecraft login failed: {error}"))?;
 
     debug!("Awaiting S2C Login confirmation...");
-    // race condition: azalea sends Event::Login from a different system than the packet events
-    // so we need to be ready to capture this as early as possible (right after Client::join)
+    // A session may already be in its world before we observe Event::Login.
     let mut early_recipes = Vec::new();
-    loop {
+    while client
+        .query_self::<&azalea::world::WorldName, _>(|_| ())
+        .is_err()
+    {
         let t = mc_conn.recv().await;
         let command = t.ok_or("Minecraft connection ended before login")?;
         match command {

@@ -13,9 +13,10 @@ use azalea::Client;
 use azalea::entity::PlayerAbilities;
 use azalea::inventory;
 use azalea::local_player::Experience;
+use azalea::registry::Registry;
 use azalea::registry::builtin::{ItemKind, MenuKind, MobEffect};
 use azalea::registry::data::Enchantment;
-use azalea::registry::{DataRegistry, HolderSet};
+use azalea::registry::item;
 
 use azalea::protocol::common::recipe::{ItemSlotDisplay, ItemStackSlotDisplay, SlotDisplayData};
 use azalea::protocol::packets::game::c_container_close::ClientboundContainerClose;
@@ -193,10 +194,10 @@ fn item_string(kind: ItemKind, count: i32) -> String {
     format!("{kind} {count}")
 }
 
-fn item_image_string(item: &inventory::ItemStack) -> String {
+fn item_image_string(item: &item::ItemStack) -> String {
     match item {
-        inventory::ItemStack::Present(data) => item_string(data.kind, data.count),
-        inventory::ItemStack::Empty => String::new(),
+        item::ItemStack::Present(data) => item_string(data.kind, data.count),
+        item::ItemStack::Empty => String::new(),
     }
 }
 
@@ -494,9 +495,11 @@ fn enchantment_hints(mc_client: &Client, properties: &HashMap<u16, u16>) -> [Opt
         }
         let level = property(properties, ENCHANT_HINT_LEVEL + i as u16);
         let name = mc_client
-            .resolve_registry_key(&Enchantment::new_raw(id as u32))
+            .with_registries(|registries| {
+                Enchantment::from_id(azalea::buf::Ctx::new(registries), u32::from(id))
+            })
             .ok()
-            .flatten()
+            .and_then(Result::ok)
             .map(|key| format!("{key:?}"))
             .unwrap_or_else(|| format!("Enchantment #{id}"));
         // we only get one hint, more enchantments may exist
@@ -603,11 +606,26 @@ fn get_enchantment_formspec(
 fn slot_display_to_itemstring(display: &SlotDisplayData) -> String {
     match display {
         SlotDisplayData::Item(ItemSlotDisplay { item }) => item_string(*item, 1),
-        SlotDisplayData::ItemStack(ItemStackSlotDisplay { stack }) => {
-            item_string(stack.kind, stack.count)
+        SlotDisplayData::ItemStack(ItemStackSlotDisplay { item }) => {
+            item_string(item.kind, item.count)
         }
         _ => String::new(),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn stonecutter_stack_display_keeps_result_count() {
+    let display = SlotDisplayData::ItemStack(ItemStackSlotDisplay {
+        item: item::ItemStackTemplate {
+            count: 2,
+            ..ItemKind::StoneSlab.into()
+        },
+    });
+    assert_eq!(
+        slot_display_to_itemstring(&display),
+        "minecraft:stone_slab 2"
+    );
 }
 
 // order relevant, server receives indices into this list!
@@ -621,13 +639,7 @@ fn matching_stonecutter_recipes(
     };
     let matching: Vec<&SingleInputEntry> = recipes
         .iter()
-        .filter(|entry| match &entry.input.allowed {
-            HolderSet::Direct { contents } => contents.contains(&input),
-            HolderSet::Named { key, .. } => {
-                debug!("Can't match stonecutter ingredient tag {key:?}, hiding its recipe");
-                false
-            }
-        })
+        .filter(|entry| entry.input.allowed.contains(input))
         .collect();
     debug!(
         "Stonecutter input {input:?}: {} of {} known recipes match",
@@ -693,17 +705,17 @@ static BANNER_PATTERNS: LazyLock<BannerPatternData> = LazyLock::new(|| {
 });
 
 fn selectable_loom_patterns(
-    banner: &inventory::ItemStack,
-    dye: &inventory::ItemStack,
-    pattern: &inventory::ItemStack,
+    banner: &item::ItemStack,
+    dye: &item::ItemStack,
+    pattern: &item::ItemStack,
 ) -> Vec<String> {
     if banner.is_empty() || dye.is_empty() {
         return Vec::new();
     }
     match pattern {
-        inventory::ItemStack::Empty => BANNER_PATTERNS.no_item_required.clone(),
+        item::ItemStack::Empty => BANNER_PATTERNS.no_item_required.clone(),
         // an unknown pattern item provides nothing rather than everything
-        inventory::ItemStack::Present(data) => BANNER_PATTERNS
+        item::ItemStack::Present(data) => BANNER_PATTERNS
             .pattern_items
             .get(&data.kind.to_string())
             .cloned()
@@ -1051,7 +1063,7 @@ pub fn update_progress_bar(
 #[derive(Default)]
 pub struct ContainerSlots {
     // slot lists (container, player rows) for a non-player menu
-    pub lists: Vec<(String, Vec<inventory::ItemStack>)>,
+    pub lists: Vec<(String, Vec<item::ItemStack>)>,
     pub stonecutter_input: Option<ItemKind>,
     pub loom_patterns: Vec<String>,
 }

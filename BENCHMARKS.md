@@ -34,3 +34,8 @@ so they do not establish a clean-build speedup.
 
 The sandboxed Nix release compile took 34m 28s on the two-CPU host. The
 release test executable took another 35s to build. Both tests passed.
+
+The first protocol 777 release compile took 45m 03s on the same host, with
+one Nix build job and two Cargo compiler jobs. That excludes fetching and
+vendoring the new Azalea pin. The release test executable took another 43s.
+Pumpkin and Luanti used the existing Nixpkgs binaries.

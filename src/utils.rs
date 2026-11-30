@@ -9,11 +9,12 @@ use crate::state;
 use azalea::BlockPos;
 use azalea::Client;
 use azalea::block::BlockState;
-use azalea::core::{aabb::Aabb, bitset::BitSet, position::Vec3};
+use azalea::core::{aabb::Aabb, position::Vec3};
 use azalea::events::Event;
-use azalea::inventory::ItemStack;
+use azalea::protocol::common::bitset::BitSet;
 use azalea::protocol::packets::game::ClientboundGamePacket;
 use azalea::registry::builtin::{BlockKind, EntityKind};
+use azalea::registry::item::ItemStack;
 use luanti_core::ContentId;
 use luanti_core::MapNode;
 use rand::RngExt;
@@ -188,25 +189,12 @@ pub fn texture_from_itemstack(item: &ItemStack, media_state: &state::MediaState)
         ItemStack::Empty => String::from("blank.png"),
         ItemStack::Present(slot_data) => {
             let item_name = slot_data.kind.to_string();
-            let inventory_image: String;
-            if media_state.item_texture_map.contains_key(&item_name) {
-                inventory_image = media_state
-                    .item_texture_map
-                    .get(&item_name)
-                    .unwrap()
-                    .clone()
-                    .to_luanti_safe();
-            } else {
-                inventory_image = s2c::media::lookup_block_mapping(
-                    &media_state.block_texture_map,
-                    &item_name,
-                    "",
-                )
-                .unwrap()
-                .clone()
-                .to_safe_cube();
+            if let Some(texture) = media_state.item_texture_map.get(&item_name) {
+                return texture.to_luanti_safe();
             }
-            return inventory_image;
+            s2c::media::lookup_block_mapping(&media_state.block_texture_map, &item_name, "")
+                .map(s2c::media::BlockMapping::to_safe_cube)
+                .unwrap_or_else(|| "unknown_item.png".into())
         }
     }
 }
@@ -282,7 +270,7 @@ pub fn decode_light_layers(
     let mut touched: Vec<bool> = vec![false; num_sections];
 
     // sections reported as fully dark have no layer data
-    for bit in empty_y_mask.iter_ones() {
+    for bit in light_mask_bits(empty_y_mask) {
         let section_index = (bit as i32) - 1;
         if section_index >= 0 && (section_index as usize) < num_sections {
             touched[section_index as usize] = true;
@@ -290,7 +278,7 @@ pub fn decode_light_layers(
     }
 
     // Walk set bits in ascending order: the i-th set bit maps to layers[i]
-    for (layer_idx, bit) in y_mask.iter_ones().enumerate() {
+    for (layer_idx, bit) in light_mask_bits(y_mask).enumerate() {
         if layer_idx >= layers.len() || layers[layer_idx].len() != 2048 {
             break;
         }
@@ -316,6 +304,37 @@ pub fn decode_light_layers(
         }
     }
     (out, touched)
+}
+
+fn light_mask_bits(mask: &BitSet) -> impl Iterator<Item = usize> + '_ {
+    mask.data.iter().enumerate().flat_map(|(index, byte)| {
+        (0..8)
+            .filter(move |bit| byte & (1 << bit) != 0)
+            .map(move |bit| index * 8 + bit)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn light_masks_use_wire_byte_order_and_skip_padding_sections() {
+    let mask = BitSet {
+        data: Box::new([0b0000_0011, 0b0000_0010]),
+    };
+    let empty = BitSet {
+        data: Box::new([0b0000_0100]),
+    };
+    let layers: Vec<Box<[u8]>> = [0x11, 0x32, 0x54]
+        .into_iter()
+        .map(|value| vec![value; 2048].into_boxed_slice())
+        .collect();
+    let (decoded, touched) = decode_light_layers(&layers, &mask, &empty, 9);
+    assert_eq!(
+        touched,
+        [true, true, false, false, false, false, false, false, true]
+    );
+    assert_eq!(&decoded[0][..2], &[2, 3]);
+    assert_eq!(&decoded[1][..2], &[0, 0]);
+    assert_eq!(&decoded[8][..2], &[4, 5]);
 }
 
 pub fn vec3_to_v3f(input_vector: &Vec3, scale: i32) -> v3f {
