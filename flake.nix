@@ -54,7 +54,12 @@
           lockFile = ./Cargo.lock;
           allowBuiltinFetchGit = true;
         };
+        # Keep native sources pinned by Cargo.lock available to the crate
+        # build scripts, including the AWS-LC version used by rustls.
+        dontCargoUseSystemLibs = true;
+        dontUseCmakeConfigure = true;
         nativeBuildInputs = [
+          pkgs.cmake
           pkgs.pkg-config
           pkgs.makeWrapper
         ];
@@ -91,6 +96,7 @@
         rust = pkgs.mkShell {
           packages = [
             rust
+            pkgs.cmake
             pkgs.pkg-config
             pkgs.git
             pkgs.nixfmt
