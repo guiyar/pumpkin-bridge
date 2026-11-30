@@ -72,10 +72,3 @@ pub const HS_NAMES: [&str; 26] = [
 
 // How many layers deep we recurse into the assets when building the announcement
 pub const TEXTURE_MAX_RECURSION: u8 = 6;
-
-// used for determining upgrade need
-pub const BRIDGETEST_ASSETS_VER: i32 = 1;
-
-// base URL for the bridgetest_assets repo
-pub const BRIDGETEST_ASSETS_URL: &str =
-    "https://codeberg.org/l-koehler/bridgetest_assets/archive/v1.zip";

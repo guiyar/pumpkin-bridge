@@ -55,12 +55,6 @@ pub enum FoodDisplay {
     NoChange,
 }
 
-// Send media announcements (models and textures)
-pub fn register_media(luanti_conn: &mut LuantiConnection) {
-    debug!("Sending S2C Media Announcement");
-    luanti_conn.send(s2c::media::get_announcement()).unwrap();
-}
-
 // Send nodedefs
 pub async fn register_nodes(
     luanti_conn: &mut LuantiConnection,

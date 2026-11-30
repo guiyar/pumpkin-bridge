@@ -10,18 +10,20 @@ use luanti_protocol::types::{
 };
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::path::PathBuf;
-use zip::read::root_dir_common_filter;
 
 // Helpers for our various stored data
 fn data_root() -> PathBuf {
     dirs::data_local_dir().unwrap().join("bridgetest/")
 }
 fn texture_root() -> PathBuf {
+    if let Some(path) = std::env::var_os("PUMPKINBRIDGE_TEXTURES") {
+        return PathBuf::from(path);
+    }
     data_root().join("textures/")
 }
 fn assets_root() -> PathBuf {
@@ -39,6 +41,81 @@ fn asset_texture_root() -> PathBuf {
 #[derive(Clone, Eq, PartialEq, Hash, Debug, Deserialize)]
 pub struct LuantiTexture {
     rel_path: String,
+}
+
+const MAX_MEDIA_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Default)]
+pub struct MediaCatalog(BTreeMap<String, (PathBuf, [u8; 20])>);
+
+impl MediaCatalog {
+    pub fn load() -> Self {
+        let mut catalog = Self::default();
+        for (root, depth, models) in [
+            (asset_texture_root(), settings::TEXTURE_MAX_RECURSION, false),
+            (texture_root(), settings::TEXTURE_MAX_RECURSION, false),
+            (asset_model_root(), 2, true),
+        ] {
+            for texture in get_texture_iterator_recursive(root, depth, models) {
+                let path = texture.get_absolute(models);
+                if let Ok(data) = read_media(&path) {
+                    catalog.0.insert(texture.to_luanti_safe(), (path, Sha1::digest(data).into()));
+                }
+            }
+        }
+        catalog
+    }
+
+    pub fn announcement(&self) -> ToClientCommand {
+        let files = self.0.iter().map(|(name, (_, sha1))| MediaAnnouncement {
+            name: name.clone(),
+            sha1: *sha1,
+        }).collect();
+        ToClientCommand::AnnounceMedia(Box::new(server_to_client::AnnounceMediaSpec {
+            files,
+            remote_servers: String::new(),
+        }))
+    }
+
+    pub fn response(
+        &self,
+        request: client_to_server::RequestMediaSpec,
+    ) -> impl Iterator<Item = ToClientCommand> + '_ {
+        // Resolve only announced names. Each reply bunch holds at most one file,
+        // so reading the next file does not require buffering the complete pack.
+        let files: Vec<_> = request.files.into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|name| self.0.get(&name).map(|(path, _)| (name, path)))
+            .collect();
+        let num_bunches = u16::try_from(files.len().max(1)).expect("media request count is a u16");
+        (0..num_bunches).map(move |index| {
+            let mut file_data = Vec::new();
+            if let Some((name, path)) = files.get(usize::from(index)) {
+                if let Ok(data) = read_media(path) {
+                    file_data.push(MediaFileData { name: name.clone(), data });
+                }
+            }
+            ToClientCommand::Media(Box::new(server_to_client::MediaSpec {
+                num_bunches,
+                bunch_index: index,
+                files: file_data,
+            }))
+        })
+    }
+}
+
+fn read_media(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("expected a regular media file"));
+    }
+    let mut data = Vec::new();
+    file.take(MAX_MEDIA_FILE_BYTES + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_MEDIA_FILE_BYTES {
+        return Err(std::io::Error::other("media file exceeds the size limit"));
+    }
+    Ok(data)
 }
 
 impl LuantiTexture {
@@ -61,10 +138,6 @@ impl LuantiTexture {
     // we need to keep the extension, luanti relies on that for file type
     pub fn to_luanti_safe(&self) -> String {
         return self.get_relative().replace("./", "").replace("/", "-");
-    }
-    pub fn from_luanti_safe(safe_texture: &str) -> LuantiTexture {
-        let rel_path = format!("./{}", safe_texture.replace("-", "/"));
-        return LuantiTexture { rel_path };
     }
     pub fn from_string(rpath: &str) -> LuantiTexture {
         LuantiTexture {
@@ -89,31 +162,6 @@ impl LuantiTexture {
     }
 }
 
-pub fn get_announcement() -> ToClientCommand {
-    let mut announcement_vec: Vec<MediaAnnouncement> = Vec::new();
-    // add textures
-    for root in [texture_root(), asset_texture_root()] {
-        for texture in get_texture_iterator_recursive(root, settings::TEXTURE_MAX_RECURSION, false)
-        {
-            announcement_vec.push(MediaAnnouncement {
-                name: String::from(texture.to_luanti_safe()),
-                sha1: get_sha1(&texture.get_absolute(false)),
-            });
-        }
-    }
-    // add models
-    for model in get_texture_iterator_recursive(asset_model_root(), 2, true) {
-        announcement_vec.push(MediaAnnouncement {
-            name: model.to_luanti_safe(),
-            sha1: get_sha1(&model.get_absolute(true)),
-        });
-    }
-    ToClientCommand::AnnounceMedia(Box::new(server_to_client::AnnounceMediaSpec {
-        files: announcement_vec,
-        remote_servers: String::from(""),
-    }))
-}
-
 pub fn get_texture_iterator_recursive(
     path: PathBuf,
     limit: u8,
@@ -123,15 +171,23 @@ pub fn get_texture_iterator_recursive(
     if limit == 0 {
         return ret;
     };
-    for entry in path.read_dir().unwrap() {
-        let entry_u = entry.unwrap();
-        if entry_u.file_type().unwrap().is_dir() {
+    let Ok(entries) = path.read_dir() else {
+        return ret;
+    };
+    for entry_u in entries.flatten() {
+        let Ok(file_type) = entry_u.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
             ret.extend(get_texture_iterator_recursive(
                 entry_u.path(),
                 limit - 1,
                 model_mode,
             ));
         };
+        if !file_type.is_file() {
+            continue;
+        }
         if !model_mode && entry_u.path().extension() != Some(&OsStr::new("png")) {
             continue;
         };
@@ -141,42 +197,6 @@ pub fn get_texture_iterator_recursive(
         ret.push(LuantiTexture::from_absolute(entry_u.path(), model_mode));
     }
     return ret;
-}
-
-fn get_sha1(path: &PathBuf) -> [u8; 20] {
-    let mut file_handle;
-    let metadata;
-    file_handle = fs::File::open(path).unwrap();
-    metadata = fs::metadata(path).expect("Unable to read File Metadata! (Check Permissions?)");
-    let mut buffer = vec![0; metadata.len() as usize];
-    file_handle.read_exact(&mut buffer).unwrap();
-    let mut hasher = Sha1::new();
-    hasher.update(buffer);
-    hasher.finalize().into()
-}
-
-pub fn handle_request(specbox: Box<client_to_server::RequestMediaSpec>) -> ToClientCommand {
-    let client_to_server::RequestMediaSpec { files } = *specbox;
-    let mut file_data: Vec<MediaFileData> = Vec::new();
-    for file_name in files {
-        let texture = LuantiTexture::from_luanti_safe(&file_name);
-        let model_mode = file_name.ends_with(".b3d");
-        let path = texture.get_absolute(model_mode);
-        let mut file_handle = fs::File::open(&path).unwrap();
-        let metadata =
-            fs::metadata(&path).expect("Unable to read File Metadata! (Check Permissions?)");
-        let mut buffer = vec![0; metadata.len() as usize];
-        file_handle.read_exact(&mut buffer).unwrap();
-        file_data.push(MediaFileData {
-            name: file_name,
-            data: buffer,
-        })
-    }
-    ToClientCommand::Media(Box::new(server_to_client::MediaSpec {
-        num_bunches: 1,
-        bunch_index: 0,
-        files: file_data,
-    }))
 }
 
 // parse block texture map
@@ -485,57 +505,4 @@ pub fn get_empty_tiledefs() -> [TileDef; 6] {
         td.clone(),
         td,
     ];
-}
-
-// fetches entity/boat models and textures from the bridgetest_assets repo
-pub async fn fetch_media() {
-    let assets_dir = assets_root();
-    let _ = std::fs::create_dir_all(&assets_dir);
-    let version_file = assets_dir.join("version.txt");
-
-    let installed_version: i32 = fs::read_to_string(&version_file)
-        .ok()
-        .and_then(|version| version.trim().parse().ok())
-        .unwrap_or(0);
-    // backwards compatibility assumed, don't downgrade
-    if installed_version >= settings::BRIDGETEST_ASSETS_VER {
-        debug!(
-            "Not downloading bridgetest_assets (have {}, need {})",
-            installed_version,
-            settings::BRIDGETEST_ASSETS_VER
-        );
-        return;
-    }
-
-    warn!(
-        "bridgetest_assets missing/outdated (have {}, need {}), downloading ({})",
-        installed_version,
-        settings::BRIDGETEST_ASSETS_VER,
-        settings::BRIDGETEST_ASSETS_URL
-    );
-    let resp = reqwest::get(settings::BRIDGETEST_ASSETS_URL)
-        .await
-        .unwrap_or_else(|_| {
-            error!("Failed to get bridgetest_assets. Check network conenction?");
-            std::process::exit(1)
-        });
-    let archive_data = Cursor::new(resp.bytes().await.unwrap());
-    debug!("Extracting downloaded zip file...");
-    let archive = zip::ZipArchive::new(archive_data);
-    archive
-        .expect("Could not decompress media, file not a valid zip archive?")
-        .extract_unwrapped_root_dir(&assets_dir, root_dir_common_filter)
-        .expect("Could not decompress media!");
-
-    let found_models = get_texture_iterator_recursive(asset_model_root(), 2, true);
-    let found_textures = get_texture_iterator_recursive(
-        asset_texture_root(),
-        settings::TEXTURE_MAX_RECURSION,
-        false,
-    );
-    info!(
-        "bridgetest_assets downloaded! ({} models, {} textures available)",
-        found_models.len(),
-        found_textures.len()
-    );
 }

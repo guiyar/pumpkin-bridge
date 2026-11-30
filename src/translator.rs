@@ -34,27 +34,53 @@ pub async fn client_handler(
      * The first few packets (handshake) are outside the main loop, because
      * at this point the minecraft client isn't initialized yet.
      */
-    let (mut mc_client, mut mc_conn, player_name, early_recipes) =
-        handshake::handshake(&mut luanti_conn, &settings).await;
+    let join = tokio::time::timeout(
+        Duration::from_secs(120),
+        handshake::handshake(&mut luanti_conn, &settings),
+    )
+    .await;
+    let (mut mc_client, mut mc_conn, player_name, early_recipes) = match join {
+        Ok(Ok(session)) => session,
+        Ok(Err(error)) => {
+            warn!("Session setup failed: {error}");
+            return;
+        }
+        Err(_) => {
+            warn!("Session setup timed out");
+            return;
+        }
+    };
     for recipes in &early_recipes {
         s2c::containers::update_recipes(recipes, &mut proxy_state.inventory);
     }
-    debug!("Sending S2C ActiveObjectRemoveAdd (add LocalPlayer)");
-    s2c::defs::register_media(&mut luanti_conn);
+    let Ok(media) = tokio::task::spawn_blocking(s2c::media::MediaCatalog::load).await else {
+        return;
+    };
+    if luanti_conn.send(media.announcement()).is_err() {
+        return;
+    }
 
     s2c::defs::register_items(&mut luanti_conn, &proxy_state.media).await;
     s2c::defs::register_nodes(&mut luanti_conn, &mut proxy_state.media, &settings).await;
     s2c::defs::register_rules(&mut luanti_conn);
 
     info!("Awaiting C2S ClientReady");
+    let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
-        let t = luanti_conn.recv().await;
-        let command = t.unwrap();
+        let command = match tokio::time::timeout_at(ready_deadline, luanti_conn.recv()).await {
+            Ok(Ok(command)) => command,
+            _ => {
+                warn!("Luanti connection ended or timed out before ClientReady");
+                return;
+            }
+        };
         match command {
             ToServerCommand::RequestMedia(packet) => {
-                luanti_conn
-                    .send(s2c::media::handle_request(packet))
-                    .unwrap();
+                for bunch in media.response(*packet) {
+                    if luanti_conn.send(bunch).is_err() {
+                        return;
+                    }
+                }
             }
             ToServerCommand::ClientReady(_) => {
                 debug!("Got C2S ClientReady");
@@ -98,6 +124,7 @@ pub async fn client_handler(
      * we also run a tick function every 50ms
      */
     let mut stream = IntervalStream::new(tokio::time::interval(Duration::from_millis(50)));
+    let mut acknowledged_mapblock = false;
     loop {
         tokio::select! {
             // recieve data over the LuantiConnection
@@ -120,10 +147,26 @@ pub async fn client_handler(
                         break;
                     }
                 }
-                c2s::process(t.unwrap(), &mut luanti_conn, &mut mc_client, &mut proxy_state).await;
+                let command = t.unwrap();
+                if !acknowledged_mapblock
+                    && let ToServerCommand::GotBlocks(blocks) = &command
+                    && !blocks.blocks.is_empty()
+                {
+                    debug!("Luanti acknowledged a MapBlock");
+                    acknowledged_mapblock = true;
+                }
+                c2s::process(command, &mut luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
             t = mc_conn.recv() => {
-                s2c::process(t.unwrap(), &mut luanti_conn, &mut mc_client, &mut proxy_state).await;
+                let Some(event) = t else {
+                    info!("Minecraft connection closed");
+                    break;
+                };
+                if matches!(event, azalea::events::Event::Disconnect(_)) {
+                    info!("Minecraft disconnected");
+                    break;
+                }
+                s2c::process(event, &mut luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
             _ = stream.next() => {
                 s2c::tick(&mut luanti_conn, &mut mc_client, &mut proxy_state).await;

@@ -28,7 +28,6 @@ use std::str::FromStr;
 async fn main() {
     env_logger::init();
     let settings: Config = load_config();
-    s2c::media::fetch_media().await;
     start_client_handler(settings).await;
 }
 
@@ -39,7 +38,14 @@ async fn start_client_handler(settings: Config) {
         false => Ipv4Addr::new(0, 0, 0, 0),
     }
     .into();
-    let mt_port = settings.get_int("net.luanti_port").unwrap() as u16;
+    let mt_port = settings
+        .get::<u16>("net.luanti_port")
+        .ok()
+        .filter(|port| *port > 0)
+        .unwrap_or_else(|| {
+            eprintln!("net.luanti_port must be in 1..=65535");
+            std::process::exit(2);
+        });
     info!("Creating Luanti server ({}:{})...", mt_addr, mt_port);
     let mut mt_server = LuantiServer::new(SocketAddr::new(mt_addr, mt_port));
 
@@ -74,7 +80,14 @@ async fn start_client_handler(settings: Config) {
 fn load_config() -> Config {
     let command_line_matches = clap::Command::new("bridgetest")
         .version("0.1.0")
-        .about("Proxy between a Luanti client and a Minecraft 1.21.5 server")
+        .about("Proxy between a Luanti protocol 52 client and a Minecraft Java 26.2 server")
+        .arg(
+            Arg::new("config")
+                .long("config")
+                .value_parser(clap::value_parser!(PathBuf))
+                .value_hint(clap::ValueHint::FilePath)
+                .help("Read settings from this TOML file"),
+        )
         .arg(
             Arg::new("server")
                 .short('s')
@@ -89,7 +102,7 @@ fn load_config() -> Config {
                 .long("port")
                 .value_name("LUANTI PORT")
                 .help("Port to listen on for a luanti client")
-                .value_parser(clap::value_parser!(i64))
+                .value_parser(clap::value_parser!(u16).range(1..))
                 .value_hint(clap::ValueHint::Other),
         )
         .arg(
@@ -108,25 +121,28 @@ fn load_config() -> Config {
                 .value_hint(clap::ValueHint::EmailAddress),
         )
         .get_matches();
-    let config_path: PathBuf = dirs::config_dir().unwrap();
-    let config_file_path: PathBuf = config_path.join("bridgetest.toml");
+    let config_path = dirs::config_dir().expect("Missing configuration directory");
+    let explicit_path = command_line_matches.get_one::<PathBuf>("config");
+    let config_file_path = explicit_path
+        .cloned()
+        .unwrap_or_else(|| config_path.join("bridgetest.toml"));
     info!("Using config file at {:?}", config_file_path);
-    if !Path::new(config_file_path.as_path()).exists() {
+    if explicit_path.is_none() && !Path::new(config_file_path.as_path()).exists() {
         // Create config and set defaults
         warn!(
             "Config file not found, writing defaults ({:?})",
             config_file_path
         );
+        std::fs::create_dir_all(&config_path).expect("Creating configuration directory failed");
         let mut data_file =
             File::create(config_file_path.as_path()).expect("Creating config file failed!");
         data_file
             .write_all(settings::CONF_FALLBACK.as_bytes())
             .expect("Writing defaults to config file failed!");
     }
-    let mut builder = Config::builder().add_source(config::File::new(
-        config_file_path.to_str().unwrap(),
-        config::FileFormat::Toml,
-    ));
+    let mut builder = Config::builder()
+        .add_source(config::File::from_str(settings::CONF_FALLBACK, config::FileFormat::Toml))
+        .add_source(config::File::from(config_file_path));
     if let Some(server) = command_line_matches.get_one::<String>("server") {
         if SocketAddr::from_str(&server).is_err() {
             println!("Invalid server address! (must be IP:port like 127.0.0.1:25565)");
@@ -137,12 +153,8 @@ fn load_config() -> Config {
             .unwrap()
     }
     // use i64 here for compat with the toml file
-    if let Some(port) = command_line_matches.get_one::<i64>("port") {
-        if *port > u16::MAX.into() || *port < 0 {
-            println!("Invalid port number! (must be between 0 and {})", u16::MAX);
-            std::process::exit(1);
-        }
-        builder = builder.set_override("net.luanti_port", *port).unwrap()
+    if let Some(port) = command_line_matches.get_one::<u16>("port") {
+        builder = builder.set_override("net.luanti_port", i64::from(*port)).unwrap()
     }
     if let Some(local) = command_line_matches.get_one::<bool>("local") {
         builder = builder.set_override("net.local_only", *local).unwrap()
