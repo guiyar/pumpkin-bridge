@@ -7,20 +7,19 @@ default-run = "bridgetest"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-azalea = { git = "https://github.com/l-koehler/azalea", branch = "bridgetest" }
-azalea-language = { git = "https://github.com/l-koehler/azalea", branch = "bridgetest" }
+azalea = { git = "https://github.com/l-koehler/azalea", rev = "c5e645e47b00f31fd1ead5e08bcee3ee750526ff" }
+azalea-language = { git = "https://github.com/l-koehler/azalea", rev = "c5e645e47b00f31fd1ead5e08bcee3ee750526ff" }
 # needed directly for #[derive(Component)], must match azalea
 bevy_ecs = { version = "0.19.0", default-features = false, features = ["multi_threaded"] }
 
-luanti-protocol = { git = "https://github.com/l-koehler/luanti-rs", branch = "update-52" }
-luanti-core     = { git = "https://github.com/l-koehler/luanti-rs", branch = "update-52" }
+luanti-protocol = { git = "https://github.com/l-koehler/luanti-rs", rev = "127f3900e2ad43396870d4a81b41b2fdc86de2f6" }
+luanti-core     = { git = "https://github.com/l-koehler/luanti-rs", rev = "127f3900e2ad43396870d4a81b41b2fdc86de2f6" }
 # must match luanti-*
 glam = "0.32"
 
 chrono = "^0.4.45"
 config = "^0.15.25"
 dirs = "^6.0.0"
-reqwest = { version = "^0.13.4", features = ["blocking", "json"] }
 sha1 = "^0.11.0"
 tokio = "^1.53.1"
 rand = "0.10.2"
@@ -32,9 +31,7 @@ serde_json = "^1.0.151"
 log = "^0.4.33"
 env_logger = "^0.11.11"
 clap = "^4.6.6"
-# default includes aes-crypto and time
-zip = { version = "^8.6.0", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma", "ppmd", "xz", "zstd"] }
 
 [build-dependencies]
-azalea-registry = { git = "https://github.com/azalea-rs/azalea.git", rev = "6249c295d353b9b3ef68f665b311cba39211fd19" }
+azalea-registry = { git = "https://github.com/l-koehler/azalea", rev = "c5e645e47b00f31fd1ead5e08bcee3ee750526ff" }
 serde_json = "^1.0.151"
