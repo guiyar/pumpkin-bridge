@@ -2,8 +2,10 @@ use crate::utils;
 use azalea::Client;
 use azalea::account::Account;
 use azalea::events::Event;
+use azalea::protocol::address::{ResolvedAddr, ServerAddr};
 use azalea::protocol::packets::game::ClientboundGamePacket;
 use azalea::protocol::packets::game::c_update_recipes::ClientboundUpdateRecipes;
+use bevy_ecs::prelude::{IntoScheduleConfigs, Query, With};
 use config::Config;
 use glam::Vec3 as v3f;
 use log::*;
@@ -12,7 +14,6 @@ use luanti_protocol::commands::CommandProperties;
 use luanti_protocol::commands::{client_to_server, client_to_server::ToServerCommand};
 use luanti_protocol::commands::{server_to_client, server_to_client::ToClientCommand};
 use luanti_protocol::types;
-use std::net::SocketAddr;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 const LUANTI_PROTOCOL: u16 = 52;
@@ -42,18 +43,44 @@ pub enum HandshakeError {
     MissingAccount,
     #[error("Microsoft authentication failed")]
     Authentication,
-    #[error("Minecraft login failed")]
-    Resolve(#[from] azalea::protocol::resolve::ResolveError),
+    #[error("resolving the Minecraft hostname failed")]
+    Resolve(#[from] std::io::Error),
+    #[error("Azalea game tick schedule is missing")]
+    MissingGameTick,
     #[error("Minecraft connection ended before login")]
     UpstreamClosed,
     #[error("Minecraft disconnected before login")]
     UpstreamDisconnected,
 }
 
+#[derive(Default)]
+pub struct UpstreamSession {
+    client: Option<Client>,
+    runner: Option<tokio::sync::oneshot::Receiver<bevy_app::AppExit>>,
+}
+
+impl UpstreamSession {
+    pub async fn close(&mut self) -> anyhow::Result<()> {
+        use anyhow::Context;
+        if let Some(client) = self.client.take() {
+            client.disconnect();
+            client.exit();
+            if let Some(runner) = self.runner.take() {
+                tokio::time::timeout(std::time::Duration::from_secs(5), runner)
+                    .await
+                    .context("Stopping the Minecraft session timed out")?
+                    .context("Minecraft runner stopped unexpectedly")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub async fn handshake(
     luanti_conn: &mut LuantiConnection,
     settings: &Config,
-    mc_server_addr: SocketAddr,
+    mc_server_addr: ServerAddr,
+    session: &mut UpstreamSession,
 ) -> Result<
     (
         azalea::Client,
@@ -142,8 +169,44 @@ pub async fn handshake(
         false => Account::offline(player_name.as_str()),
     };
 
-    // to_string needed, someohe had the bright idea a minecraft library should implement its own Address type
-    let (client, mut mc_conn) = Client::join(mc_account, mc_server_addr.to_string()).await?;
+    let addresses =
+        tokio::net::lookup_host((mc_server_addr.host.as_str(), mc_server_addr.port)).await?;
+    let socket = addresses
+        .min_by_key(|addr| addr.is_ipv6())
+        .ok_or_else(|| std::io::Error::other("hostname resolved to no usable address"))?;
+    let address = ResolvedAddr {
+        server: mc_server_addr,
+        socket,
+    };
+    let (send, mut mc_conn) = tokio::sync::mpsc::unbounded_channel();
+    let (options, runner) =
+        azalea::StartClientOpts::new_with_appexit_rx(mc_account, address, Some(send));
+    session.runner = Some(runner);
+    // Azalea keeps HasClientLoaded across teleports. Pausing its existing
+    // physics systems in missing chunks prevents it from sending a fall to
+    // Pumpkin before collision data arrives.
+    options
+        .ecs_lock
+        .write()
+        .try_schedule_scope(azalea::core::tick::GameTick, |_, schedule| {
+            schedule.configure_sets(
+                azalea::physics::PhysicsSystems
+                    .after(azalea::entity::update_in_loaded_chunk)
+                    .run_if(
+                        |players: Query<
+                            (),
+                            (
+                                With<azalea::entity::LocalEntity>,
+                                With<azalea::entity::InLoadedChunk>,
+                            ),
+                        >| { !players.is_empty() },
+                    ),
+            );
+        })
+        .map_err(|_| HandshakeError::MissingGameTick)?;
+
+    let client = Client::start_client(options).await;
+    session.client = Some(client.clone());
 
     debug!("Awaiting S2C Login confirmation...");
     // A session may already be in its world before we observe Event::Login.

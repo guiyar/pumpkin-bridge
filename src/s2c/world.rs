@@ -74,6 +74,10 @@ pub async fn initialize_16node_chunk(
     media_state: &state::MediaState,
     particle_spawners: &mut state::ParticleSpawnerState,
 ) {
+    let Some(wire_pos) = state::world::checked_mapblock(x_pos.into(), y_pos.into(), z_pos.into())
+    else {
+        return;
+    };
     // Fills a 16^3 area with a vector of map nodes, where param0 is a MC-compatible ID.
     // remember that this is limited to 16 blocks of heigth, while a MC chunk goes from -64 to 320
     // y_pos of 0 -> actual y filled from 0 to 16
@@ -106,12 +110,7 @@ pub async fn initialize_16node_chunk(
     let nodes = build_node_array(state_arr, cave_air_glow, &sky, &block, media_state);
 
     let addblockcommand = ToClientCommand::Blockdata(Box::new(server_to_client::BlockdataSpec {
-        pos: v3i16 {
-            // see above, we also mirror the nodes inside the chunk
-            x: utils::mirror_block_pos(x_pos as i32) as i16,
-            y: y_pos,
-            z: z_pos,
-        },
+        pos: wire_pos,
         block: TransferrableMapBlock {
             is_underground: (y_pos <= 4), // below 64, likely?
             day_night_differs: y_pos > 4,
@@ -125,6 +124,8 @@ pub async fn initialize_16node_chunk(
     if conn.send(addblockcommand).is_err() {
         return;
     }
+
+    light_cache.delivery.sent(wire_pos, true);
 
     // update spawners
     for state_arr_i in 0..4096 {
@@ -147,6 +148,7 @@ pub async fn reset_world(
     light_cache: &mut state::LightCache,
     particle_spawners: &mut state::ParticleSpawnerState,
 ) {
+    light_cache.delivery.reset();
     let positions = light_cache.take_positions();
     debug!(
         "Unloading {} mapblocks for dimension change",
@@ -158,12 +160,12 @@ pub async fn reset_world(
         param2: 0,
     }; 4096];
     for (x_pos, y_pos, z_pos) in positions {
+        let Some(pos) = state::world::checked_mapblock(x_pos.into(), y_pos.into(), z_pos.into())
+        else {
+            continue;
+        };
         let unloadcommand = ToClientCommand::Blockdata(Box::new(server_to_client::BlockdataSpec {
-            pos: v3i16 {
-                x: utils::mirror_block_pos(x_pos as i32) as i16,
-                y: y_pos,
-                z: z_pos,
-            },
+            pos,
             block: TransferrableMapBlock {
                 is_underground: false,
                 day_night_differs: false,
@@ -179,6 +181,7 @@ pub async fn reset_world(
         if conn.send(unloadcommand).is_err() {
             return;
         }
+        light_cache.delivery.sent(pos, false);
     }
 
     for id in particle_spawners.take_all() {
@@ -275,6 +278,9 @@ pub async fn send_level_chunk(
         chunk_data: chunk_packet_data,
         light_data,
     } = packet_data;
+    if state::world::checked_mapblock(*chunk_x_pos, 0, *chunk_z_pos).is_none() {
+        return;
+    }
     let ClientboundLevelChunkPacketData {
         heightmaps: chunk_heightmaps,
         buffer: chunk_data,
@@ -287,14 +293,16 @@ pub async fn send_level_chunk(
     // for each y level (mc chunks go from top to bottom, while mt chunks are 16 nodes high)
     let mut chunk_data_cursor = Cursor::new(chunk_data.as_ref().as_ref());
     let dimension_height: u16 = i16::abs_diff(y_bounds.0, y_bounds.1);
-    let mc_chunk: Chunk = Chunk::read_with_dimension_height(
+    let Ok(mc_chunk) = Chunk::read_with_dimension_height(
         Default::default(),
         &mut chunk_data_cursor,
         dimension_height.into(),
         y_bounds.0.into(),
         chunk_heightmaps,
-    )
-    .expect("Failed to parse chunk!");
+    ) else {
+        warn!("Ignoring malformed Minecraft chunk ({chunk_x_pos}, {chunk_z_pos})");
+        return;
+    };
     let Chunk {
         sections,
         heightmaps: _,
@@ -365,9 +373,14 @@ pub async fn section_block_update(
         section_pos,
         states,
     } = packet;
+    if state::world::checked_mapblock(section_pos.x, section_pos.y, section_pos.z).is_none() {
+        return;
+    }
     // the section we need to update is smaller than the entire array
     let mut nodearr: [BlockState; 4096] = [BlockState::AIR; 4096];
-    let world_lock = mc_client.world().unwrap();
+    let Ok(world_lock) = mc_client.world() else {
+        return;
+    };
     let world = world_lock.read();
     if !chunk_is_loaded(&world, section_pos.x, section_pos.z) {
         // the chunk usually arrives right after this in the same batch,
@@ -467,11 +480,20 @@ pub async fn blockupdate(
     let ClientboundBlockUpdate { pos, block_state } = packet_data;
     let cave_air_glow = player_state.current_dimension == Dimensions::Nether;
     let BlockPos { x, y, z } = pos;
+    let Some(x_mirrored) = x.checked_neg().and_then(|x| x.checked_sub(1)) else {
+        return;
+    };
+    if [x_mirrored, *y, *z]
+        .iter()
+        .any(|v| !(-31007..=31007).contains(v))
+    {
+        return;
+    }
     // like section_block_update, reuse cached
     let light = light_cache.get_node(*x, *y, *z);
     let addnodecommand = ToClientCommand::Addnode(Box::new(server_to_client::AddnodeSpec {
         pos: v3i16 {
-            x: utils::mirror_block_pos(*x) as i16,
+            x: x_mirrored as i16,
             y: *y as i16,
             z: *z as i16,
         },
@@ -504,6 +526,9 @@ pub async fn light_update(
         z: chunk_z_pos,
         light_data,
     } = packet;
+    if state::world::checked_mapblock(*chunk_x_pos, 0, *chunk_z_pos).is_none() {
+        return;
+    }
     let y_bounds = player_state.current_dimension.get_y_bounds();
     let is_nether = player_state.current_dimension == Dimensions::Nether;
 
@@ -539,7 +564,9 @@ pub async fn light_update(
     // collect block states
     let mut section_nodes: Vec<(usize, [BlockState; 4096])> = Vec::new();
     {
-        let world_lock = mc_client.world().unwrap();
+        let Ok(world_lock) = mc_client.world() else {
+            return;
+        };
         let world = world_lock.read();
         if !chunk_is_loaded(&world, *chunk_x_pos, *chunk_z_pos) {
             warn!(
@@ -585,6 +612,54 @@ pub async fn light_update(
             light_cache,
             media_state,
             particle_spawners,
+        )
+        .await;
+    }
+}
+
+pub async fn resend_destination(
+    required: &[v3i16],
+    conn: &LuantiConnection,
+    client: &Client,
+    proxy: &mut state::ProxyState,
+) {
+    let Ok(world) = client.world() else {
+        return;
+    };
+    for &wire in required {
+        if !proxy.light.delivery.needs_send(wire) {
+            continue;
+        }
+        let x = -i32::from(wire.x) - 1;
+        let y = i32::from(wire.y);
+        let z = i32::from(wire.z);
+        let nodes = {
+            let world = world.read();
+            if !chunk_is_loaded(&world, x, z) {
+                continue;
+            }
+            std::array::from_fn(|index| {
+                world
+                    .get_block_state(BlockPos {
+                        x: x * 16 + (index % 16) as i32,
+                        y: y * 16 + ((index / 16) % 16) as i32,
+                        z: z * 16 + (index / 256) as i32,
+                    })
+                    .unwrap_or_default()
+            })
+        };
+        initialize_16node_chunk(
+            x as i16,
+            wire.y,
+            wire.z,
+            conn,
+            nodes,
+            proxy.player.current_dimension == Dimensions::Nether,
+            None,
+            None,
+            &mut proxy.light,
+            &proxy.media,
+            &mut proxy.particles,
         )
         .await;
     }

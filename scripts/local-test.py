@@ -159,8 +159,8 @@ def verify_traversal(pumpkin, bridge, client, directory, timeout):
 
     # The stock client's SIGTERM handler shuts down its network connection.
     client.terminate()
-    if bridge.wait(timeout=timeout) != 0:
-        raise RuntimeError("Bridge exited unsuccessfully on client disconnect")
+    wait_for(bridge, timeout, lambda: "Session ended" in bridge_log.read_text(),
+             "bridge session cleanup")
     if "Client Disconnected" not in bridge_log.read_text(errors="replace").splitlines():
         raise RuntimeError("Bridge did not observe Luanti disconnecting")
     wait_for(pumpkin, timeout, lambda: "BridgeSmoke left the game" in
@@ -181,6 +181,9 @@ def verify_inventory(pumpkin, bridge, client, directory, timeout):
 
     wait_for(client, timeout, lambda: client_reported("Fixture ready for ingredients"),
              "fixture's initial inventory")
+    wait_for(bridge, timeout, lambda: "Released player position after terrain acknowledgement" in (
+        directory / "bridge.log"
+    ).read_text(errors="replace"), "initial inventory session terrain readiness")
     command("give BridgeSmoke minecraft:oak_log 2")
     wait_for(client, timeout, lambda: client_reported("Fixture observed crafted planks"),
              "round-trip crafting outcome")
@@ -193,10 +196,9 @@ def verify_inventory(pumpkin, bridge, client, directory, timeout):
     command("kick BridgeSmoke pumpkinbridge-upstream-disconnect")
     if client.wait(timeout=timeout) or not client_reported("Fixture observed upstream-initiated disconnect"):
         raise RuntimeError("Luanti protocol client did not observe Pumpkin disconnecting")
-    if bridge.wait(timeout=timeout) or "Minecraft disconnected" not in (
+    wait_for(bridge, timeout, lambda: "Session ended" in (
         directory / "bridge.log"
-    ).read_text(errors="replace"):
-        raise RuntimeError("Bridge did not cleanly observe Pumpkin disconnecting")
+    ).read_text(errors="replace"), "bridge cleaning up the Pumpkin kick")
     print("Pumpkin kicked the player and the bridge disconnected the client", flush=True)
 
 
@@ -274,6 +276,131 @@ def benchmark(args, stack, directory, environment, pumpkin, bridge, port):
         print(result, flush=True)
 
 
+def verify_sessions(args, stack, directory, environment, pumpkin, bridge, port):
+    server_log = directory / "pumpkin.log"
+    bridge_log = directory / "bridge.log"
+
+    def command(text):
+        pumpkin.stdin.write(f"{text}\n".encode())
+        pumpkin.stdin.flush()
+
+    config = directory / "session-luanti.conf"
+    config.write_text("enable_sound = false\nvideo_driver = opengl\nenable_client_modding = true\n")
+    mod = directory / "luanti-user/clientmods/session_probe"
+    mod.mkdir(parents=True)
+    (mod.parent / "mods.conf").write_text("load_mod_session_probe = true\n")
+    (mod / "mod.conf").write_text("name = session_probe\n")
+    (mod / "init.lua").write_text('''
+local elapsed = 0
+core.register_globalstep(function(dt)
+    elapsed = elapsed + dt
+    if elapsed < 0.25 or not core.localplayer then return end
+    elapsed = 0
+    local p = core.localplayer:get_pos()
+    core.log("action", string.format("SESSION_POS %.3f %.3f %.3f", p.x, p.y, p.z))
+end)
+core.register_on_receiving_chat_message(function(message)
+    if message:find("cold%-teleport%-walk$") then
+        core.settings:set_bool("continuous_forward", true)
+        core.after(0.65, core.settings.set_bool, core.settings, "continuous_forward", false)
+    end
+end)
+''')
+
+    def launch(name):
+        previous = bridge_log.read_text().count("Released player position after terrain acknowledgement")
+        client = start(stack, name, [
+            "luanti", "--info", "--go", "--address", "127.0.0.1", "--port",
+            str(port), "--name", name, "--password", "local-fixture",
+            "--config", str(config),
+        ], directory, {**environment, "SDL_VIDEODRIVER": "x11"})
+        wait_for(client, args.timeout, lambda: bridge_log.read_text().count(
+            "Released player position after terrain acknowledgement") > previous,
+            f"{name} receiving terrain before spawn")
+        log = directory / f"{name}.log"
+        def settled():
+            source = log.read_text()
+            move = re.search(r"TOCLIENT_MOVE_PLAYER pos=\([^,]+,([-\d.]+),", source)
+            if not move:
+                return False
+            expected_y = float(move[1]) / 10
+            ys = [float(y) for y in re.findall(r"SESSION_POS [-\d.]+ ([-\d.]+) [-\d.]+",
+                                               source[move.end():])]
+            if any(y < expected_y - 0.25 for y in ys):
+                raise RuntimeError(f"{name} fell below the spawn position")
+            return len(ys) >= 6 and max(ys[-6:]) - min(ys[-6:]) < 0.10
+        wait_for(client, args.timeout, settled, f"{name} remaining grounded after spawn")
+        return client
+
+    # A separate session creates the server-side fixture. ColdSpawn starts
+    # with a fresh client map and has never received this destination.
+    def set_spawn(x, y, z):
+        command(f"setworldspawn {x} {y} {z}")
+        wait_for(pumpkin, args.timeout, lambda: re.search(
+            rf"spawn.*{x}\D+{y}\D+{z}", server_log.read_text(), re.IGNORECASE),
+            "Pumpkin setting the fixture spawn")
+
+    set_spawn(258, 90, 50)
+    fixture = launch("TerrainFixture")
+    command("fill 256 160 48 260 160 52 minecraft:stone")
+    wait_for(pumpkin, args.timeout, lambda: re.search(r"25 blocks filled|filled 25 blocks?",
+             server_log.read_text(), re.IGNORECASE), "Pumpkin creating the remote platform")
+    fixture.terminate()
+    wait_for(bridge, args.timeout, lambda: "TerrainFixture left the game" in server_log.read_text(),
+             "the setup client disconnecting")
+    set_spawn(12, 74, 41)
+    first = launch("ColdSpawn")
+    release_count = bridge_log.read_text().count("Released player position after terrain acknowledgement")
+    initial_log = (directory / "ColdSpawn.log").read_text()
+    destination = r"TOCLIENT_MOVE_PLAYER pos=\(-2570(?:\.0+)?,\s*1605(?:\.0+)?,\s*480(?:\.0+)?\)"
+    if re.search(destination, initial_log):
+        raise RuntimeError("Remote destination was already visited")
+    command("tp ColdSpawn 256.5 161 48.5 0 0")
+    wait_for(first, args.timeout, lambda: re.search(destination,
+             (directory / "ColdSpawn.log").read_text()), "Luanti reaching a cold destination")
+    if bridge_log.read_text().count("Released player position after terrain acknowledgement") <= release_count:
+        raise RuntimeError("The remote teleport bypassed the terrain gate")
+
+    def grounded():
+        command("execute if entity @a[name=ColdSpawn,x=256,y=161,z=48,dx=1,dy=0,dz=1] run say cold-teleport-grounded")
+        return "cold-teleport-grounded" in (directory / "ColdSpawn.log").read_text()
+
+    wait_for(first, args.timeout, grounded, "Pumpkin confirming the post-teleport ground position")
+    def remote_floor():
+        source = (directory / "ColdSpawn.log").read_text()
+        moved = source[re.search(destination, source).end():]
+        ys = [float(y) for y in re.findall(r"SESSION_POS [-\d.]+ ([-\d.]+) [-\d.]+", moved)]
+        if any(y < 160 for y in ys):
+            raise RuntimeError("Luanti fell below the remote platform")
+        return len(ys) >= 6 and all(160 <= y <= 161.2 for y in ys[-6:])
+    wait_for(first, args.timeout, remote_floor, "Luanti remaining on the cold platform")
+    command("say cold-teleport-walk")
+    def walked():
+        command("execute if entity @a[name=ColdSpawn,x=256,y=161,z=50,dx=1,dy=0,dz=2] run say cold-teleport-walked")
+        return "cold-teleport-walked" in (directory / "ColdSpawn.log").read_text()
+    wait_for(first, args.timeout, walked, "Pumpkin confirming movement after the cold teleport")
+    first.terminate()
+    wait_for(bridge, args.timeout, lambda: "ColdSpawn left the game" in server_log.read_text(),
+             "Pumpkin cleaning up the downstream quit")
+    second = launch("Reconnect")
+    command("kick Reconnect runtime-session-test")
+    wait_for(bridge, args.timeout, lambda: "Reconnect left the game" in server_log.read_text(),
+             "Pumpkin cleaning up the kick")
+    second.wait(timeout=args.timeout)
+    third = launch("AfterKick")
+    bridge.terminate()
+    if bridge.wait(timeout=args.timeout):
+        raise RuntimeError("Bridge exited unsuccessfully on SIGTERM")
+    third.wait(timeout=args.timeout)
+    wait_for(pumpkin, args.timeout, lambda: "AfterKick left the game" in server_log.read_text(),
+             "Pumpkin cleaning up cancellation")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", port))
+    if re.search(r"panicked at|Session cleanup:", bridge_log.read_text()):
+        raise RuntimeError("The bridge reported a panic or incomplete session cleanup")
+    print("Cold spawn, cold teleport, reconnect after quit and kick, and cancellation passed", flush=True)
+
+
 def run(args, directory):
     mc = free_port(socket.SOCK_STREAM, args.minecraft_port)
     luanti = free_port(socket.SOCK_DGRAM, args.luanti_port)
@@ -322,7 +449,7 @@ enabled = false
         bridge_environment["PUMPKINBRIDGE_RUNTIME_TRACE"] = str(directory / "runtime.csv")
     with contextlib.ExitStack() as stack:
         pumpkin = start(stack, "pumpkin", ["pumpkin"], directory, environment,
-                        stdin=subprocess.PIPE if args.mode in ("inventory", "traversal", "benchmark") else subprocess.DEVNULL)
+                        stdin=subprocess.PIPE if args.mode in ("inventory", "traversal", "benchmark", "sessions") else subprocess.DEVNULL)
 
         def ready():
             try:
@@ -341,7 +468,7 @@ enabled = false
             return
 
         bridge = start(stack, "bridge", [args.bridge, "--config", str(directory / "bridge.toml"),
-                       "--server", f"127.0.0.1:{mc}", "--port", str(luanti)],
+                       "--server", f"{'localhost' if args.mode == 'sessions' else '127.0.0.1'}:{mc}", "--port", str(luanti)],
                        directory, bridge_environment)
         bridge_log = directory / "bridge.log"
 
@@ -354,13 +481,16 @@ enabled = false
         if args.mode == "manual":
             bridge.wait()
             return
+        if args.mode == "sessions":
+            verify_sessions(args, stack, directory, environment, pumpkin, bridge, luanti)
+            return
         if args.mode == "benchmark":
             benchmark(args, stack, directory, environment, pumpkin, bridge, luanti)
             return
         if args.mode == "inventory":
             client = start(stack, "inventory", [
                 "cargo", "test", "--release", "--locked", "--test", "pumpkin_inventory",
-                "--", "--ignored", "--nocapture",
+                "craft_then_disconnect", "--", "--ignored", "--nocapture",
             ], directory, {**environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{luanti}"},
                 cwd=Path(__file__).resolve().parents[1])
             verify_inventory(pumpkin, bridge, client, directory, args.timeout)
@@ -406,7 +536,7 @@ enabled = false
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory", "benchmark"])
+    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory", "benchmark", "sessions"])
     parser.add_argument("--bridge", default="pumpkinbridge")
     parser.add_argument("--minecraft-port", type=int, default=0)
     parser.add_argument("--java-protocol", type=int, choices=(776, 777), default=777)

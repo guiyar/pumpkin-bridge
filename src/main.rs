@@ -14,8 +14,9 @@ mod s2c;
 mod state;
 
 use anyhow::{Context, Result};
+use azalea::protocol::address::ServerAddr;
 use log::*;
-use luanti_protocol::LuantiServer;
+use luanti_protocol::{LuantiConnection, services::socket::LuantiSocket};
 
 use clap::Arg;
 use config::Config;
@@ -55,40 +56,121 @@ async fn start_client_handler(settings: Config) -> Result<()> {
             eprintln!("net.luanti_port must be in 1..=65535");
             std::process::exit(2);
         });
-    info!("Creating Luanti server ({}:{})...", mt_addr, mt_port);
-    let mut mt_server = LuantiServer::new(SocketAddr::new(mt_addr, mt_port));
-
-    // Wait for a client to join
-    // also print some relevant info before that
-    println!(
-        "Luanti server listening ({}:{}), will proxy to Minecraft ({})",
-        mt_addr, mt_port, upstream
-    );
-    println!("Waiting for client to connect...");
-    tokio::select! {
-        conn = mt_server.accept() => {
-            println!("Client connected ({})", conn.remote_addr());
-            // prevent tokio::spawn_local panicking by using a local set
-            // first panic is in handshake, but just wrap the entire azalea-using part to be safe
-            let local = tokio::task::LocalSet::new();
-            local
-                .run_until(async {
-                    if let Err(error) = translator::client_handler(mt_server, conn, settings, upstream).await {
-                        warn!("{error:#}");
-                    }
-                })
-                .await;
-
-            // The infinite loop of the client handler has returned, presumably due to a disconnect.
-            // exit after this.
-            debug!("Client Handler returned, exiting.");
+    let address = SocketAddr::new(mt_addr, mt_port);
+    let mut listener = LuantiSocket::new(address, true)
+        .await
+        .with_context(|| format!("Binding Luanti listener on {address}"))?;
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let shutdown = async {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {},
+        }
+    };
+    tokio::pin!(shutdown);
+    loop {
+        println!("Waiting for client to connect...");
+        let peer = tokio::select! {
+            _ = &mut shutdown => break,
+            peer = listener.accept() => peer.context("Luanti listener stopped")?,
+        };
+        let mut conn = LuantiConnection::new(peer);
+        let local = tokio::task::LocalSet::new();
+        let cancelled = local
+            .run_until(async {
+                let mut upstream_session = handshake::UpstreamSession::default();
+                let cancelled = tokio::select! {
+                    _ = &mut shutdown => true,
+                    result = translator::client_handler(
+                        &mut conn, settings.clone(), upstream.clone(), &mut upstream_session,
+                    ) => {
+                        if let Err(error) = result { warn!("{error:#}"); }
+                        false
+                    },
+                };
+                let ((), upstream) = tokio::join!(
+                    close_downstream(&mut conn, cancelled),
+                    upstream_session.close()
+                );
+                if let Err(error) = upstream {
+                    warn!("Session cleanup: {error:#}");
+                }
+                cancelled
+            })
+            .await;
+        drop(local);
+        drop(conn);
+        info!("Session ended");
+        if cancelled {
+            // The protocol library owns detached socket and peer tasks. Keep
+            // the socket running while the dropped controller closes its peer.
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            break;
         }
     }
     Ok(())
 }
 
-fn parse_upstream(value: &str) -> Result<SocketAddr> {
-    SocketAddr::from_str(value).context("Invalid net.mc_server, expected IP:port")
+async fn close_downstream(conn: &mut LuantiConnection, shutdown: bool) {
+    use luanti_protocol::commands::server_to_client::AccessDeniedCode;
+    use std::time::Duration;
+
+    let reason = if shutdown {
+        AccessDeniedCode::Shutdown(String::new(), false)
+    } else {
+        AccessDeniedCode::CustomString("Bridge session ended".into())
+    };
+    if conn
+        .send_access_denied(reason, String::new(), false)
+        .is_ok()
+    {
+        // Keep the receiver and listener alive while the peer answers the
+        // denial with a disconnect. Ignore any packets already in flight.
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while conn.recv().await.is_ok() {}
+        })
+        .await;
+    }
+}
+
+fn parse_upstream(value: &str) -> Result<ServerAddr> {
+    if let Ok(address) = SocketAddr::from_str(value) {
+        anyhow::ensure!(address.port() != 0, "Invalid net.mc_server port");
+        return Ok(address.into());
+    }
+    if let Ok(ip) = value
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+        && (value.starts_with('[') == value.ends_with(']'))
+    {
+        return Ok(SocketAddr::new(ip, 25565).into());
+    }
+    let (host, port) = match value.split_once(':') {
+        Some((host, port)) => (
+            host,
+            port.parse::<u16>().context("Invalid net.mc_server port")?,
+        ),
+        None => (value, 25565),
+    };
+    anyhow::ensure!(
+        port != 0
+            && host.trim_end_matches('.').split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && label.as_bytes()[0].is_ascii_alphanumeric()
+                    && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+            && host.len() <= 254,
+        "Invalid net.mc_server hostname or port"
+    );
+    Ok(ServerAddr {
+        host: host.into(),
+        port,
+    })
 }
 
 fn load_config() -> Result<Config> {
@@ -106,8 +188,8 @@ fn load_config() -> Result<Config> {
             Arg::new("server")
                 .short('s')
                 .long("server")
-                .value_name("SERVER IP:PORT")
-                .help("IP address and port (as IP:port) of the minecraft server")
+                .value_name("HOST[:PORT]")
+                .help("Minecraft hostname or IP address with optional port")
                 .value_hint(clap::ValueHint::Other),
         )
         .arg(
@@ -188,7 +270,9 @@ mod tests {
     #[test]
     fn upstream_address_requires_ip_and_port() {
         assert!(parse_upstream("127.0.0.1:25565").is_ok());
-        let error = parse_upstream("localhost").unwrap_err();
+        assert_eq!(parse_upstream("localhost").unwrap().port, 25565);
+        assert_eq!(parse_upstream("[::1]:25566").unwrap().port, 25566);
+        let error = parse_upstream("localhost:0").unwrap_err();
         assert!(error.to_string().contains("net.mc_server"));
     }
 }

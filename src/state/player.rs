@@ -21,6 +21,7 @@ pub struct PlayerState {
     // needed for respawning
     pub respawn_pos: (f32, f32, f32),
     pub current_dimension: Dimensions,
+    pub world_name: Option<azalea::world::WorldName>,
     // stuff for input edges
     pub is_sneaking: bool,
     pub mt_max_speed: f32,
@@ -47,6 +48,7 @@ impl Default for PlayerState {
             mc_last_xp_level: 0,
             respawn_pos: (0.0, 0.0, 0.0),
             current_dimension: Dimensions::Overworld,
+            world_name: None,
             is_sneaking: false,
             mt_max_speed: 4.317,
             mt_dimensions: crate::s2c::entities::STANDING_DIMENSIONS,

@@ -4,11 +4,10 @@ use crate::s2c;
 use crate::state;
 use crate::state::world::Dimensions;
 use anyhow::{Context, Result};
-use std::net::SocketAddr;
+use azalea::protocol::address::ServerAddr;
 
 use azalea::world::WorldName;
 use luanti_protocol::LuantiConnection;
-use luanti_protocol::LuantiServer;
 use luanti_protocol::commands::CommandProperties;
 use luanti_protocol::commands::client_to_server::ToServerCommand;
 use luanti_protocol::peer::PeerError;
@@ -20,10 +19,10 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::IntervalStream;
 
 pub async fn client_handler(
-    _mt_server: LuantiServer,
-    mut luanti_conn: LuantiConnection,
+    luanti_conn: &mut LuantiConnection,
     settings: Config,
-    upstream: SocketAddr,
+    upstream: ServerAddr,
+    session: &mut handshake::UpstreamSession,
 ) -> Result<()> {
     // initialize global state
     let mut proxy_state = state::ProxyState::default();
@@ -39,7 +38,7 @@ pub async fn client_handler(
      */
     let (mut mc_client, mut mc_conn, player_name, early_recipes) = tokio::time::timeout(
         Duration::from_secs(120),
-        handshake::handshake(&mut luanti_conn, &settings, upstream),
+        handshake::handshake(luanti_conn, &settings, upstream, session),
     )
     .await
     .context("Session setup timed out")?
@@ -54,9 +53,9 @@ pub async fn client_handler(
         .send(media.announcement())
         .context("Announcing media to Luanti")?;
 
-    s2c::defs::register_items(&mut luanti_conn, &proxy_state.media).await;
-    s2c::defs::register_nodes(&mut luanti_conn, &mut proxy_state.media, &settings).await;
-    s2c::defs::register_rules(&mut luanti_conn);
+    s2c::defs::register_items(luanti_conn, &proxy_state.media).await;
+    s2c::defs::register_nodes(luanti_conn, &mut proxy_state.media, &settings).await;
+    s2c::defs::register_rules(luanti_conn);
 
     info!("Awaiting C2S ClientReady");
     let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -84,10 +83,10 @@ pub async fn client_handler(
         }
     }
 
-    s2c::defs::register_misc_late(&mut luanti_conn);
+    s2c::defs::register_misc_late(luanti_conn);
     s2c::entities::add_entity(
         s2c::entities::EAddType::Player(player_name),
-        &mut luanti_conn,
+        luanti_conn,
         &mut proxy_state.entities,
         &mc_client,
         &proxy_state.media,
@@ -97,6 +96,7 @@ pub async fn client_handler(
     let worldname = mc_client
         .query_self::<&WorldName, _>(|r| r.0.clone())
         .context("Reading Minecraft world during session setup")?;
+    proxy_state.player.world_name = Some(WorldName(worldname.clone()));
     proxy_state.player.current_dimension = match worldname.path() {
         "the_end" => Dimensions::End,
         "overworld" => Dimensions::Overworld,
@@ -116,6 +116,10 @@ pub async fn client_handler(
      */
     let mut stream = IntervalStream::new(tokio::time::interval(Duration::from_millis(50)));
     let mut acknowledged_mapblock = false;
+    let mut hold = Some(tokio::time::Instant::now() + Duration::from_secs(30));
+    let mut target = None;
+    let mut awaiting_position = true;
+    use azalea::protocol::packets::game::ClientboundGamePacket;
     loop {
         tokio::select! {
             // recieve data over the LuantiConnection
@@ -146,7 +150,18 @@ pub async fn client_handler(
                     debug!("Luanti acknowledged a MapBlock");
                     acknowledged_mapblock = true;
                 }
-                c2s::process(command, &mut luanti_conn, &mut mc_client, &mut proxy_state).await;
+                match &command {
+                    ToServerCommand::GotBlocks(packet) => {
+                        for block in &packet.blocks { proxy_state.light.delivery.acknowledge(*block); }
+                    }
+                    ToServerCommand::Deletedblocks(packet) => {
+                        for block in &packet.blocks { proxy_state.light.delivery.invalidate(*block); }
+                    }
+                    ToServerCommand::Playerpos(_) | ToServerCommand::Interact(_) | ToServerCommand::Damage(_)
+                        if hold.is_some() => continue,
+                    _ => {}
+                }
+                c2s::process(command, luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
             t = mc_conn.recv() => {
                 let Some(event) = t else {
@@ -157,11 +172,68 @@ pub async fn client_handler(
                     info!("Minecraft disconnected");
                     break;
                 }
-                s2c::process(event, &mut luanti_conn, &mut mc_client, &mut proxy_state).await;
+                if let azalea::events::Event::Packet(packet) = &event {
+                    if let ClientboundGamePacket::ForgetLevelChunk(packet) = &**packet
+                        && let Some(pos) = state::world::checked_mapblock(packet.pos.x, 0, packet.pos.z)
+                    {
+                        proxy_state.light.delivery.forget_column(pos.x, pos.z);
+                    }
+                    let respawn = matches!(&**packet, ClientboundGamePacket::Respawn(_));
+                    let teleport = match &**packet {
+                        ClientboundGamePacket::PlayerPosition(teleport) => Some(teleport),
+                        _ => None,
+                    };
+                    if respawn || teleport.is_some() {
+                        if hold.is_none() { luanti_conn.send(s2c::defs::held_movement())?; }
+                        hold = Some(tokio::time::Instant::now() + Duration::from_secs(30));
+                        awaiting_position = !respawn;
+                        target = if respawn { None } else { s2c::player::authoritative_position(&mc_client, teleport) };
+                        mc_client.walk(azalea::WalkDirection::None);
+                        let _ = mc_client.set_jumping(false);
+                        let _ = mc_client.set_crouching(false);
+                        proxy_state.player.keys_pressed = 0;
+                        proxy_state.player.is_sneaking = false;
+                    }
+                }
+                if matches!(event, azalea::events::Event::Spawn) && awaiting_position && target.is_none() {
+                    target = s2c::player::authoritative_position(&mc_client, None);
+                }
+                s2c::process(event, luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
             _ = stream.next() => {
-                s2c::tick(&mut luanti_conn, &mut mc_client, &mut proxy_state).await;
-                c2s::tick(&mut luanti_conn, &mut mc_client, &mut proxy_state).await;
+                if hold.is_none() {
+                    s2c::tick(luanti_conn, &mut mc_client, &mut proxy_state).await;
+                    c2s::tick(luanti_conn, &mut mc_client, &mut proxy_state).await;
+                }
+            }
+        }
+        if let Some(deadline) = hold {
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "Timed out waiting for destination terrain"
+            );
+            if let Some(position) = target.as_ref() {
+                let required = state::world::required_blocks(position.pos)
+                    .context("Minecraft position is outside Luanti's supported world")?;
+                if !proxy_state.light.delivery.ready(&required) {
+                    s2c::world::resend_destination(
+                        &required,
+                        luanti_conn,
+                        &mc_client,
+                        &mut proxy_state,
+                    )
+                    .await;
+                }
+                if proxy_state.light.delivery.ready(&required) {
+                    s2c::player::release_position(
+                        target.take().unwrap(),
+                        luanti_conn,
+                        &mut proxy_state.player,
+                    )?;
+                    hold = None;
+                    awaiting_position = false;
+                    debug!("Released player position after terrain acknowledgement");
+                }
             }
         }
     }

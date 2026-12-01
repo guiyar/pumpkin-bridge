@@ -60,10 +60,7 @@ pub async fn process(
             ClientboundGamePacket::SystemChat(_)
             | ClientboundGamePacket::PlayerChat(_)
             | ClientboundGamePacket::DisguisedChat(_) => (),
-            ClientboundGamePacket::PlayerPosition(playerpos_packet) => {
-                s2c::player::set_player_pos(&playerpos_packet, luanti_conn, &mut proxy_state.player)
-                    .await
-            }
+            ClientboundGamePacket::PlayerPosition(_) => (), // session terrain gate handles teleports
             ClientboundGamePacket::SetTime(settime_packet) => {
                 s2c::world::set_time(&settime_packet, luanti_conn, &mut proxy_state.time).await
             }

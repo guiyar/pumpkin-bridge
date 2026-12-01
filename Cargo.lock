@@ -969,6 +969,7 @@ dependencies = [
  "azalea",
  "azalea-language",
  "azalea-registry",
+ "bevy_app",
  "bevy_ecs",
  "bimap",
  "chrono",

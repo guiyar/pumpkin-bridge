@@ -12,6 +12,7 @@ thiserror = "2.0.21"
 azalea = { git = "https://github.com/azalea-rs/azalea", rev = "d3f0ed613c07c9dcf6046271a6b721553ac39034" }
 azalea-language = { git = "https://github.com/azalea-rs/azalea", rev = "d3f0ed613c07c9dcf6046271a6b721553ac39034" }
 # needed directly for #[derive(Component)], must match azalea
+bevy_app = "0.20.1"
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["multi_threaded"] }
 
 luanti-protocol = { git = "https://github.com/l-koehler/luanti-rs", rev = "127f3900e2ad43396870d4a81b41b2fdc86de2f6" }

@@ -19,15 +19,23 @@ async fn inventory_until(
 ) {
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            if let ToClientCommand::Inventory(packet) = receive(client, label).await {
-                for entry in packet.inventory.entries {
-                    if let InventoryEntry::Update(list) = entry {
-                        inventory.insert(list.name, list.items);
+            match receive(client, label).await {
+                ToClientCommand::Blockdata(packet) => client
+                    .send(ToServerCommand::GotBlocks(Box::new(GotBlocksSpec {
+                        blocks: vec![packet.pos],
+                    })))
+                    .expect("acknowledging fixture terrain"),
+                ToClientCommand::Inventory(packet) => {
+                    for entry in packet.inventory.entries {
+                        if let InventoryEntry::Update(list) = entry {
+                            inventory.insert(list.name, list.items);
+                        }
+                    }
+                    if ready(inventory) {
+                        return;
                     }
                 }
-                if ready(inventory) {
-                    return;
-                }
+                _ => {}
             }
         }
     })

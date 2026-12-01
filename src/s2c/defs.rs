@@ -64,71 +64,65 @@ pub async fn register_nodes(
     media_state: &mut MediaState,
     settings: &Config,
 ) {
-    luanti_conn
-        .send(get_node_def_command(settings, media_state).await)
-        .unwrap();
+    let _ = luanti_conn.send(get_node_def_command(settings, media_state).await);
 }
 
 // Send itemdefs
 pub async fn register_items(luanti_conn: &mut LuantiConnection, media_state: &MediaState) {
     debug!("Sending S2C Itemdef");
-    luanti_conn
-        .send(get_item_def_command(media_state).await)
-        .unwrap();
+    let _ = luanti_conn.send(get_item_def_command(media_state).await);
 }
 
 // to send after ClientReady
 pub fn register_misc_late(luanti_conn: &mut LuantiConnection) {
     debug!("Sending S2C Hotbar Definition");
-    luanti_conn.send(set_hotbar_size()).unwrap();
-    luanti_conn.send(set_hotbar_texture()).unwrap();
-    luanti_conn.send(set_hotbar_selected()).unwrap();
+    let _ = luanti_conn.send(set_hotbar_size());
+    let _ = luanti_conn.send(set_hotbar_texture());
+    let _ = luanti_conn.send(set_hotbar_selected());
 
     debug!("Sending S2C HUD Flags");
-    luanti_conn.send(set_hud_flags()).unwrap();
+    let _ = luanti_conn.send(set_hud_flags());
 
     debug!("Sending S2C Inventory Data");
-    luanti_conn.send(empty_inventory()).unwrap();
+    let _ = luanti_conn.send(empty_inventory());
 
     debug!("Sending S2C various sky/lighting-related commands");
     for rule_def in get_sky_stuff() {
-        luanti_conn.send(rule_def).unwrap();
+        let _ = luanti_conn.send(rule_def);
     }
 }
 
 // Send HUD definitions and various stuff (MovementSpec, day/night definition etc)
 pub fn register_rules(luanti_conn: &mut LuantiConnection) {
     debug!("Sending S2C MovementSpec");
-    luanti_conn.send(get_movementspec(4.317)).unwrap();
+    luanti_conn.send(held_movement()).ok();
 
     debug!("Sending S2C SetPriv");
-    luanti_conn.send(get_defaultpriv()).unwrap();
+    let _ = luanti_conn.send(get_defaultpriv());
 
     debug!("Sending S2C AddHUD (HealthBar)");
-    luanti_conn.send(add_healthbar()).unwrap();
+    let _ = luanti_conn.send(add_healthbar());
     debug!("Sending S2C AddHUD (FoodBar)");
-    luanti_conn.send(add_foodbar()).unwrap();
+    let _ = luanti_conn.send(add_foodbar());
     debug!("Sending S2C AddHUD (AirBar)");
-    luanti_conn.send(add_airbar()).unwrap();
+    let _ = luanti_conn.send(add_airbar());
     debug!("Sending S2C AddHUD (Subtitles)");
-    luanti_conn.send(add_subtitlebox()).unwrap();
+    let _ = luanti_conn.send(add_subtitlebox());
     debug!("Sending S2C AddHUD (Effects)");
-    luanti_conn.send(add_effect_img()).unwrap();
+    let _ = luanti_conn.send(add_effect_img());
     debug!("Sending S2C AddHUD (Hotbar)");
-    luanti_conn.send(add_hudbar()).unwrap();
+    let _ = luanti_conn.send(add_hudbar());
     debug!("Sending S2C AddHUD (XPBar)");
-    luanti_conn.send(add_xpbar_bg()).unwrap();
-    luanti_conn.send(add_xpbar()).unwrap();
+    let _ = luanti_conn.send(add_xpbar_bg());
+    let _ = luanti_conn.send(add_xpbar());
     debug!("Sending S2C AddHUD (XPLevel)");
-    luanti_conn.send(add_xplevel()).unwrap();
+    let _ = luanti_conn.send(add_xplevel());
 
     debug!("Sending S2C Formspec (Inventory)");
-    luanti_conn
-        .send(get_inventory_formspec(PLAYER_INV_FORMSPEC))
-        .unwrap();
+    let _ = luanti_conn.send(get_inventory_formspec(PLAYER_INV_FORMSPEC));
 
     debug!("Sending S2C CsmRestrictions");
-    luanti_conn.send(get_csmrestrictions()).unwrap();
+    let _ = luanti_conn.send(get_csmrestrictions());
 }
 
 // misc GUI/formspec stuff
@@ -572,6 +566,19 @@ pub fn get_defaultpriv() -> ToClientCommand {
     ToClientCommand::Privileges(Box::new(server_to_client::PrivilegesSpec {
         privileges: vec![String::from("interact"), String::from("shout")],
     }))
+}
+
+pub fn held_movement() -> ToClientCommand {
+    let ToClientCommand::Movement(mut movement) = get_movementspec(0.0) else {
+        unreachable!()
+    };
+    movement.gravity = 0.0;
+    movement.speed_crouch = 0.0;
+    movement.speed_fast = 0.0;
+    movement.speed_climb = 0.0;
+    movement.speed_jump = 0.0;
+    movement.liquid_sink = 0.0;
+    ToClientCommand::Movement(movement)
 }
 
 // 4.317 or 5.612

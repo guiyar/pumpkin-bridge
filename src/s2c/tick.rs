@@ -21,7 +21,13 @@ pub async fn tick(
     proxy_state: &mut state::ProxyState,
 ) {
     if proxy_state.player.has_moved_since_sync {
-        s2c::player::sync_client_pos(mc_client, luanti_conn, &mut proxy_state.player).await;
+        s2c::player::sync_client_pos(
+            mc_client,
+            luanti_conn,
+            &mut proxy_state.player,
+            &proxy_state.light.delivery,
+        )
+        .await;
         proxy_state.player.has_moved_since_sync = false;
     }
     // update the MT clients inventory if it changed
