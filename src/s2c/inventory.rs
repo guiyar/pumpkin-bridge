@@ -90,6 +90,33 @@ pub fn sync_cursor_item(mc_client: &Client, packet: &ClientboundSetCursorItem) {
 }
 
 // see https://minecraft.wiki/w/Java_Edition_protocol/Inventory#Crafting
+pub fn should_refresh_on_tick(mc_client: &Client, inventory: &mut state::InventoryState) -> bool {
+    use bevy_ecs::change_detection::DetectChanges;
+    use std::time::{Duration, Instant};
+
+    let ecs = mc_client.ecs.read();
+    let Some(component) = ecs
+        .get_entity(mc_client.entity)
+        .ok()
+        .and_then(|entity| entity.get_ref::<InventoryComponent>())
+    else {
+        inventory.last_tick_refresh = None;
+        return false;
+    };
+    let changed = component.last_changed();
+    let now = Instant::now();
+    if inventory
+        .last_tick_refresh
+        .is_some_and(|(stamp, previous)| {
+            stamp == changed && now.duration_since(previous) < Duration::from_secs(1)
+        })
+    {
+        return false;
+    }
+    inventory.last_tick_refresh = Some((changed, now));
+    true
+}
+
 pub async fn refresh_inv(
     mc_client: &Client,
     luanti_conn: &mut LuantiConnection,

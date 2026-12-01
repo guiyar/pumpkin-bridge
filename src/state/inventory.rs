@@ -8,6 +8,7 @@ use std::collections::HashMap;
 #[derive(Clone, Default)]
 pub struct InventoryState {
     // used to determine need for resyncing (on tick)
+    pub last_tick_refresh: Option<(bevy_ecs::change_detection::Tick, std::time::Instant)>,
     pub clientside_fields: Vec<(String, Vec<ItemStack>)>,
     pub player_inventory_used: bool,
     // list of known stonecutter recipes, sent once after joining (for some reason).

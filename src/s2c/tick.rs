@@ -30,17 +30,16 @@ pub async fn tick(
         .await;
         proxy_state.player.has_moved_since_sync = false;
     }
-    // update the MT clients inventory if it changed
-    // for stupid reasons, we don't use packets for this, instead run this on every tick
-    // and whenever the player crafted something
-    s2c::inventory::refresh_inv(
-        mc_client,
-        luanti_conn,
-        &mut proxy_state.inventory,
-        &mut proxy_state.container,
-        false,
-    )
-    .await;
+    if s2c::inventory::should_refresh_on_tick(mc_client, &mut proxy_state.inventory) {
+        s2c::inventory::refresh_inv(
+            mc_client,
+            luanti_conn,
+            &mut proxy_state.inventory,
+            &mut proxy_state.container,
+            false,
+        )
+        .await;
+    }
     // update subtitles, removing any older than 1.5 seconds
     let cutoff = Instant::now() - Duration::from_millis(1500);
     proxy_state.chat.subtitles.retain(|x| x.1 > cutoff);
