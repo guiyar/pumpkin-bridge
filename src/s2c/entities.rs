@@ -128,11 +128,14 @@ fn build_object_properties(
 // resend the full set of properties with a new visual/mesh/textures/size
 pub fn appearance_update_message(
     client_id: u16,
-    visual: String,
-    mesh: String,
-    textures: Vec<String>,
-    size: [f32; 3],
+    appearance: state::EntityAppearance,
 ) -> server_to_client::ActiveObjectMessage {
+    let state::EntityAppearance {
+        visual,
+        mesh,
+        textures,
+        size,
+    } = appearance;
     server_to_client::ActiveObjectMessage {
         id: client_id,
         data: ActiveObjectCommand::SetProperties(luanti_protocol::types::AOCSetProperties {
@@ -170,10 +173,7 @@ pub async fn add_entity(
     let c_id: state::entities::LuantiObjectId;
     let position: v3f;
     let rotation: v3f;
-    let mesh: String;
-    let mut textures: Vec<String>;
-    let visual: String;
-    let size: [f32; 3];
+    let mut appearance;
     match optional_packet {
         EAddType::Entity(packet_data) => {
             // use a network packet
@@ -221,7 +221,7 @@ pub async fn add_entity(
 
             // per-instance metadata (variant/baby/...) hasn't arrived yet,
             // start with the default variant info.
-            (visual, mesh, textures, size) = entity_variants::get_entity_model(
+            appearance = entity_variants::get_entity_model(
                 entity_type,
                 entity_variants::ExtraData::default(),
             );
@@ -231,22 +231,30 @@ pub async fn add_entity(
                 && let Some(real_textures) =
                     entity_variants::falling_block_textures(data, media_state)
             {
-                textures = real_textures.to_vec();
+                appearance.textures = real_textures.to_vec();
             }
         }
         EAddType::Player(p_name) => {
             is_player = true;
             name = p_name;
-            visual = String::from("mesh");
             c_id = PLAYER_CLIENT_ID;
             position = v3f::ZERO; // player will be moved somewhere else later
             rotation = v3f::ZERO;
-            mesh = String::from(PLAYER_MESH);
-            textures = vec![String::from(PLAYER_TEXTURE)];
-            size = [1.0, 1.0, 1.0];
+            appearance = state::EntityAppearance {
+                visual: "mesh".into(),
+                mesh: PLAYER_MESH.into(),
+                textures: vec![PLAYER_TEXTURE.into()],
+                size: [1.0; 3],
+            };
         }
     };
 
+    let state::EntityAppearance {
+        visual,
+        mesh,
+        textures,
+        size,
+    } = appearance;
     let added_object: AddedObject = AddedObject {
         id: c_id.into_packet(),
         typ: 101, // idk

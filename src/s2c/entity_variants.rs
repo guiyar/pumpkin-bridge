@@ -25,9 +25,14 @@ pub fn falling_block_textures(data: i32, media_state: &state::MediaState) -> Opt
 
 /// Extra per-instance data that can affect model/texture selection
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExtraData {
-    pub baby: bool,
-    pub variant: Option<String>,
+pub enum ExtraData {
+    #[default]
+    Default,
+    Mob {
+        baby: bool,
+        variant: Option<String>,
+    },
+    ItemTexture(Option<String>),
 }
 
 /// Reads ECS metadata, applies defaults for missing metadata, returns the combined ExtraData
@@ -42,12 +47,9 @@ pub fn extract(
         let texture = mc_client
             .get_entity_component::<metadata::ItemItem>(entity)
             .map(|item| utils::texture_from_itemstack(&item.0, media_state));
-        return ExtraData {
-            baby: false,
-            variant: texture,
-        };
+        return ExtraData::ItemTexture(texture);
     }
-    ExtraData {
+    ExtraData::Mob {
         baby: is_baby(mc_client, entity, kind),
         variant: get_variant(mc_client, entity, kind),
     }
@@ -249,32 +251,27 @@ fn visual_str(visual_kind: utils::VisualKind) -> &'static str {
     }
 }
 
-/// (EntityKind, extra instance data) -> (visual, mesh, textures, size).
 /// visual is a Luanti ObjectProperties.visual string ("sprite"/"cube"/"mesh")
-pub fn get_entity_model(
-    kind: EntityKind,
-    extra: ExtraData,
-) -> (String, String, Vec<String>, [f32; 3]) {
+pub fn get_entity_model(kind: EntityKind, extra: ExtraData) -> state::EntityAppearance {
     let Some(base) =
         utils::entity_info_by_key(kind.to_str()).or_else(|| utils::entity_info_by_key("_default"))
     else {
-        return (
-            "sprite".into(),
-            String::new(),
-            vec!["unknown_node.png".into()],
-            [1.0; 3],
-        );
+        return missing_appearance([1.0; 3]);
     };
     let visual_kind = base.visual.unwrap_or(utils::VisualKind::Texture);
 
     // dont make me create one variant per item stack, special-case those
     if kind == EntityKind::Item {
-        return (
-            String::from(visual_str(visual_kind)),
-            String::new(),
-            vec![extra.variant.unwrap_or_default()],
-            base.size.unwrap_or([1.0, 1.0, 1.0]),
-        );
+        let texture = match extra {
+            ExtraData::ItemTexture(texture) => texture.unwrap_or_default(),
+            _ => String::new(),
+        };
+        return state::EntityAppearance {
+            visual: visual_str(visual_kind).into(),
+            mesh: String::new(),
+            textures: vec![texture],
+            size: base.size.unwrap_or([1.0; 3]),
+        };
     }
 
     let mut model = base.model.clone().unwrap_or_default();
@@ -291,11 +288,11 @@ pub fn get_entity_model(
     let mut texture_base_set = vec![false; textures.len()];
 
     let mut suffixes: Vec<String> = Vec::new();
-    if extra.baby {
-        suffixes.push(String::from("baby"));
-    }
-    if let Some(variant) = extra.variant {
-        suffixes.push(variant);
+    if let ExtraData::Mob { baby, variant } = extra {
+        if baby {
+            suffixes.push(String::from("baby"));
+        }
+        suffixes.extend(variant);
     }
 
     for suffix in suffixes {
@@ -345,12 +342,7 @@ pub fn get_entity_model(
     match visual_kind {
         utils::VisualKind::Model if model.is_empty() => {
             warn!("entity_info.json entry for {kind:?} is type \"model\" but has no model");
-            return (
-                "sprite".into(),
-                String::new(),
-                vec!["unknown_node.png".into()],
-                size,
-            );
+            return missing_appearance(size);
         }
         utils::VisualKind::Texture if textures.len() != 1 => {
             warn!(
@@ -373,5 +365,37 @@ pub fn get_entity_model(
         String::new()
     };
 
-    (String::from(visual_str(visual_kind)), mesh, textures, size)
+    state::EntityAppearance {
+        visual: visual_str(visual_kind).into(),
+        mesh,
+        textures,
+        size,
+    }
+}
+
+fn missing_appearance(size: [f32; 3]) -> state::EntityAppearance {
+    state::EntityAppearance {
+        visual: "sprite".into(),
+        mesh: String::new(),
+        textures: vec!["unknown_node.png".into()],
+        size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_texture_is_used_directly() {
+        let appearance = get_entity_model(
+            EntityKind::Item,
+            ExtraData::ItemTexture(Some("item.png".into())),
+        );
+        assert_eq!(appearance.textures, ["item.png"]);
+        assert_eq!(
+            get_entity_model(EntityKind::Item, ExtraData::default()).textures,
+            [""]
+        );
+    }
 }

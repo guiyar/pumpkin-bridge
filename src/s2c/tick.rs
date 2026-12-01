@@ -197,27 +197,22 @@ pub async fn tick(
         };
         let extra =
             entity_variants::extract(mc_client, entity.id(), entity_kind, &proxy_state.media);
-        let (visual, mesh, textures, size) = entity_variants::get_entity_model(entity_kind, extra);
+        let appearance = entity_variants::get_entity_model(entity_kind, extra);
         let unchanged = proxy_state
             .entities
             .entity_appearance
             .get(&entity_id)
-            .is_some_and(|(cached_mesh, cached_textures, cached_size)| {
-                *cached_mesh == mesh && *cached_textures == textures && *cached_size == size
-            });
+            .is_some_and(|cached| cached.same_assets(&appearance));
         if unchanged {
             continue;
         }
         proxy_state
             .entities
             .entity_appearance
-            .insert(entity_id, (mesh.clone(), textures.clone(), size));
+            .insert(entity_id, appearance.clone());
         aom_vector.push(s2c::entities::appearance_update_message(
             clientside_id.into_packet(),
-            visual,
-            mesh,
-            textures,
-            size,
+            appearance,
         ));
         if aom_vector.len() >= 20 {
             chunks.push(std::mem::take(&mut aom_vector));

@@ -21,7 +21,7 @@ pub struct EntityState {
     pub appearance_update_scheduled: Vec<MinecraftEntityId>,
     // (mesh, textures, size) last actually sent to the client, so the tick
     // loop only resends AOCSetProperties when the resolved appearance actually changed
-    pub entity_appearance: HashMap<MinecraftEntityId, (String, Vec<String>, [f32; 3])>,
+    pub entity_appearance: HashMap<MinecraftEntityId, EntityAppearance>,
 }
 
 impl Default for EntityState {
@@ -50,5 +50,19 @@ impl LuantiObjectId {
     }
     pub const fn into_packet(self) -> u16 {
         self.0
+    }
+}
+
+#[derive(Clone)]
+pub struct EntityAppearance {
+    pub visual: String,
+    pub mesh: String,
+    pub textures: Vec<String>,
+    pub size: [f32; 3],
+}
+
+impl EntityAppearance {
+    pub fn same_assets(&self, other: &Self) -> bool {
+        self.mesh == other.mesh && self.textures == other.textures && self.size == other.size
     }
 }
