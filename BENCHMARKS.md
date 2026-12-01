@@ -19,6 +19,18 @@ and the client renderer.
 
 ## Build validation
 
+The Crane package keeps release dependency artifacts in a separate Nix store
+output. Changes to bridge source and embedded data rebuild the package while
+reusing the dependency output. Changes to dependencies, the toolchain or
+shared build settings can invalidate it. Cargo builds in the development shell
+continue to use the working tree's `target/` directory.
+
+On the same two-CPU host, the first successful Crane package build took
+41m 38s with the dependency output absent. A second build after adding a
+comment to a Rust source file took 2m 41s. The dependency derivation was
+identical, and the second build compiled only the bridge and its test
+targets. Both builds passed all ten unit tests.
+
 The initial validation ran a Nix release build, a local Cargo validation
 sequence and an unmodified BridgeTest release build simultaneously on two
 logical CPUs. The jobs used separate build directories and compiled overlapping

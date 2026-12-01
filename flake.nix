@@ -3,6 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    crane.url = "github:ipetkov/crane/v0.24.0";
     rust-overlay = {
       url = "github:oxalica/rust-overlay/2218bb2a9ebb59adb5280d7be8e67ac792d26a01";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -20,6 +21,7 @@
   outputs =
     {
       nixpkgs,
+      crane,
       rust-overlay,
       luanti-src,
       mineclonia-src,
@@ -35,10 +37,7 @@
       rust = pkgs.rust-bin.nightly."2026-11-29".default.override {
         extensions = [ "rust-src" ];
       };
-      rustPlatform = pkgs.makeRustPlatform {
-        cargo = rust;
-        rustc = rust;
-      };
+      craneLib = (crane.mkLib pkgs).overrideToolchain (_: rust);
       textures =
         pkgs.runCommand "pumpkinbridge-mineclonia-textures"
           {
@@ -47,40 +46,66 @@
           ''
             python3 ${./scripts/build-textures.py} ${mineclonia-src} ${./assets/mineclonia-textures.tsv} "$out"
           '';
-      bridge = rustPlatform.buildRustPackage {
+      src = pkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = pkgs.lib.fileset.unions [
+          ./Cargo.toml
+          ./Cargo.lock
+          ./LICENSE
+          ./build.rs
+          ./extra_data
+          ./src
+          ./tests
+        ];
+      };
+      commonArgs = {
         pname = "pumpkinbridge";
         version = "0.1.0";
-        src = pkgs.lib.fileset.toSource {
-          root = ./.;
-          fileset = pkgs.lib.fileset.unions [
-            ./Cargo.toml
-            ./Cargo.lock
-            ./LICENSE
-            ./build.rs
-            ./extra_data
-            ./src
-          ];
+        inherit src;
+        cargoVendorDir = craneLib.vendorCargoDeps {
+          cargoLock = ./Cargo.lock;
+          overrideVendorGitCheckout =
+            packages: drv:
+            if builtins.any (pkg: pkg.name == "luanti-protocol") packages then
+              drv.overrideAttrs (old: {
+                # Cargo's packaging pass requires the README metadata targets.
+                postPatch = (old.postPatch or "") + ''
+                  touch luanti-core/README.md luanti-cli/README.md \
+                    luanti-server/README.md luanti-server/demo-server/README.md
+                '';
+              })
+            else
+              drv;
         };
-        cargoLock = {
-          lockFile = ./Cargo.lock;
-          allowBuiltinFetchGit = true;
-        };
-        # Keep native sources pinned by Cargo.lock available to the crate
-        # build scripts, including the AWS-LC version used by rustls.
-        dontCargoUseSystemLibs = true;
+        cargoExtraArgs = "--locked --offline";
+        strictDeps = true;
+        # AWS-LC uses its vendored Cargo source and runs CMake itself.
         dontUseCmakeConfigure = true;
         nativeBuildInputs = [
           pkgs.cmake
           pkgs.pkg-config
           pkgs.makeWrapper
         ];
-        postInstall = ''
-          mv "$out/bin/bridgetest" "$out/bin/pumpkinbridge"
-          wrapProgram "$out/bin/pumpkinbridge" \
-            --set-default PUMPKINBRIDGE_TEXTURES "${textures}/textures"
-        '';
-        meta.mainProgram = "pumpkinbridge";
       };
+      dependencyArtifacts = craneLib.buildDepsOnly (
+        commonArgs
+        // {
+          buildPhaseCargoCommand = "cargoWithProfile build ${commonArgs.cargoExtraArgs}";
+        }
+      );
+      bridge = craneLib.buildPackage (
+        commonArgs
+        // {
+          cargoArtifacts = dependencyArtifacts;
+          passthru = { inherit dependencyArtifacts; };
+          postInstall = ''
+            mv "$out/bin/bridgetest" "$out/bin/pumpkinbridge"
+            wrapProgram "$out/bin/pumpkinbridge" \
+              --set-default PUMPKINBRIDGE_TEXTURES "${textures}/textures"
+          '';
+          meta.mainProgram = "pumpkinbridge";
+        }
+      );
       baselinePumpkin =
         pkgs.runCommand "pumpkin-0.1.0-dev-26.2-26.45"
           {
