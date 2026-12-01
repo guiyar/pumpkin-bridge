@@ -126,30 +126,33 @@
         src = luanti-src;
       };
       integrationShell =
-        pumpkin: luanti:
+        pumpkin: luanti: extraPackages:
         pkgs.mkShell {
-          packages = with pkgs; [
-            rust
-            rust-analyzer
-            clang
-            llvm
-            lld
-            cmake
-            ninja
-            pkg-config
-            git
-            python3
-            luajit
-            luanti
-            pumpkin
-            gdb
-            hyperfine
-            nixfmt
-            xvfb-run
-            xdotool
-            tcpdump
-            tmux
-          ];
+          packages =
+            with pkgs;
+            [
+              rust
+              rust-analyzer
+              clang
+              llvm
+              lld
+              cmake
+              ninja
+              pkg-config
+              git
+              python3
+              luajit
+              luanti
+              pumpkin
+              gdb
+              hyperfine
+              nixfmt
+              xvfb-run
+              xdotool
+              tcpdump
+              tmux
+            ]
+            ++ extraPackages;
           RUST_SRC_PATH = "${rust}/lib/rustlib/src/rust/library";
           CARGO_PROFILE_RELEASE_INCREMENTAL = "true";
           PUMPKINBRIDGE_TEXTURES = "${textures}/textures";
@@ -169,8 +172,8 @@
           RUST_SRC_PATH = "${rust}/lib/rustlib/src/rust/library";
           CARGO_PROFILE_RELEASE_INCREMENTAL = "true";
         };
-        default = integrationShell pkgs.pumpkin pkgs.luanti;
-        baseline = integrationShell baselinePumpkin baselineLuanti;
+        default = integrationShell pkgs.pumpkin pkgs.luanti [ ];
+        baseline = integrationShell baselinePumpkin baselineLuanti [ pkgs.openssl ];
       };
 
       packages.${system} = {

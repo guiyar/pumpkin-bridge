@@ -200,6 +200,80 @@ def verify_inventory(pumpkin, bridge, client, directory, timeout):
     print("Pumpkin kicked the player and the bridge disconnected the client", flush=True)
 
 
+def benchmark(args, stack, directory, environment, pumpkin, bridge, port):
+    import csv
+
+    def proc_sample():
+        raw = Path(f"/proc/{bridge.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return int(raw[11]) + int(raw[12]), int(raw[21]) * os.sysconf("SC_PAGE_SIZE")
+
+    def command(text):
+        pumpkin.stdin.write(f"{text}\n".encode())
+        pumpkin.stdin.flush()
+
+    with (directory / "process.csv").open("w") as output:
+        rows = csv.writer(output)
+        rows.writerow(("monotonic_s", "phase", "cpu_ticks", "rss_bytes"))
+        def sample(phase):
+            if bridge.poll() is not None:
+                raise RuntimeError(f"Bridge exited during {phase}")
+            rows.writerow((time.monotonic(), phase, *proc_sample()))
+            output.flush()
+
+        for _ in range(30):
+            sample("idle")
+            time.sleep(1)
+        client = start(stack, "runtime", [
+            "cargo", "test", "--release", "--locked", "--test", "pumpkin_inventory",
+            "runtime_benchmark", "--", "--ignored", "--nocapture",
+        ], directory, {**environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{port}"},
+            cwd=Path(__file__).resolve().parents[1])
+        phase = "initial"
+        positioned = False
+        progress_time = None
+        waypoint = 0
+        deadline = time.monotonic() + 600
+        while client.poll() is None and time.monotonic() < deadline:
+            report = (directory / "runtime.log").read_text(errors="replace")
+            if "BENCH disconnect" in report:
+                break
+            if "BENCH terrain" in report and not positioned:
+                command("gamemode spectator BridgeSmoke")
+                command("tp BridgeSmoke 16.5 170 47.5 0 0")
+                positioned = True
+            if "BENCH traversal" in report:
+                phase = "traversal"
+                if progress_time is None:
+                    progress_time = time.monotonic() + 5
+            elif "BENCH connected" in report:
+                phase = "connected"
+            if progress_time is not None and waypoint < 18 and time.monotonic() >= progress_time:
+                waypoint += 1
+                command(f"tp BridgeSmoke 16.5 170 {47.5 + 16 * waypoint} 0 0")
+                progress_time += 15
+            if bridge.poll() is not None and "BENCH disconnect" in (directory / "runtime.log").read_text(errors="replace"):
+                break
+            sample(phase)
+            time.sleep(1)
+        if client.wait(timeout=10):
+            raise RuntimeError("Headless runtime fixture failed")
+        report = (directory / "runtime.log").read_text(errors="replace")
+        disconnect = int(re.search(r"BENCH disconnect (\d+)", report)[1])
+        exit_code = bridge.wait(timeout=args.timeout)
+        server_report = (directory / "pumpkin.log").read_text(errors="replace")
+        route_complete = all(
+            f"Teleported BridgeSmoke to 16.5, 170, {47.5 + 16 * step}" in server_report
+            for step in range(1, 19)
+        ) and re.search(r"BENCH traversal_end \d+ Vec3\(-170\.0, [^,]+, 3350\.0\)", report) is not None
+        result = {"bridge_exit": exit_code, "exit_after_client_upper_bound_s": (time.time_ns() - disconnect) / 1e9,
+                  "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK"),
+                  "route_progress": route_complete}
+        (directory / "outcome.json").write_text(json.dumps(result, indent=2))
+        if exit_code or not result["route_progress"]:
+            raise RuntimeError(f"Invalid runtime benchmark run: {result}")
+        print(result, flush=True)
+
+
 def run(args, directory):
     mc = free_port(socket.SOCK_STREAM, args.minecraft_port)
     luanti = free_port(socket.SOCK_DGRAM, args.luanti_port)
@@ -243,9 +317,12 @@ enabled = false
     bridge_environment = {**environment, "RUST_LOG": os.environ.get("RUST_LOG", "bridgetest=debug")}
     if args.mode == "traversal":
         bridge_environment["RUST_LOG"] += ",azalea_world::chunk::partial=debug"
+    if args.mode == "benchmark":
+        bridge_environment["RUST_LOG"] = "info"
+        bridge_environment["PUMPKINBRIDGE_RUNTIME_TRACE"] = str(directory / "runtime.csv")
     with contextlib.ExitStack() as stack:
         pumpkin = start(stack, "pumpkin", ["pumpkin"], directory, environment,
-                        stdin=subprocess.PIPE if args.mode in ("inventory", "traversal") else subprocess.DEVNULL)
+                        stdin=subprocess.PIPE if args.mode in ("inventory", "traversal", "benchmark") else subprocess.DEVNULL)
 
         def ready():
             try:
@@ -276,6 +353,9 @@ enabled = false
         print(f"Luanti endpoint 127.0.0.1:{luanti}", flush=True)
         if args.mode == "manual":
             bridge.wait()
+            return
+        if args.mode == "benchmark":
+            benchmark(args, stack, directory, environment, pumpkin, bridge, luanti)
             return
         if args.mode == "inventory":
             client = start(stack, "inventory", [
@@ -326,7 +406,7 @@ enabled = false
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory"])
+    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory", "benchmark"])
     parser.add_argument("--bridge", default="pumpkinbridge")
     parser.add_argument("--minecraft-port", type=int, default=0)
     parser.add_argument("--java-protocol", type=int, choices=(776, 777), default=777)
@@ -339,7 +419,7 @@ def main():
     # Nix develop may remove its own TMPDIR when the shell exits.
     state_root = os.environ.get("PUMPKINBRIDGE_STATE_ROOT", "/tmp")
     directory = Path(tempfile.mkdtemp(prefix="pumpkinbridge-", dir=state_root))
-    keep = args.keep
+    keep = args.keep or args.mode == "benchmark"
     try:
         run(args, directory)
     except (Exception, KeyboardInterrupt):

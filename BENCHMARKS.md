@@ -1,9 +1,124 @@
 # Benchmarks
 
-Baseline measurements are pending. Record release build toolchain, upstream
-pins, CPU and memory, OS, server seed, view distance, compression and workload
-with each result. Use isolated Pumpkin instances and equivalent workloads
-for the unmodified BridgeTest baseline and PumpkinBridge.
+## Runtime baseline
+
+Comparison revisions are BridgeTest
+`093807327ea75fbaff91ee3f5dc56c83dbe2efdd` (Pumpkin Java 776) and PumpkinBridge
+`4a1612f6d3264fd66660994314de5b8c8d2ab7a2` (Nixpkgs Pumpkin Java 777).
+The benchmark uses the pinned Rust nightly, two logical CPUs on an AMD
+A6-9225, 7,576,124 KiB of RAM and NixOS 26.11 with Linux 6.18.65. Fresh loopback worlds use
+seed `314159265`, view distance 8 and simulation distance 4.
+Both resolved Java configurations enabled compression at threshold 256
+bytes and level 4.
+
+From the checkout, build the ignored headless fixture and instrument the
+two bridge sources in temporary directories. The upstream build expects a
+local minecraft-data clone containing its crate's locked data commit.
+
+```sh
+nix develop --command cargo test --release --locked --test pumpkin_inventory --no-run
+nix develop .#baseline --command bash scripts/build-runtime-upstream.sh /tmp/pb-runtime-upstream "$HOME/.cache/minecraft-data"
+current=$(mktemp -d)
+git archive 4a1612f6 | tar -xf - -C "$current"
+nix develop --command python3 scripts/instrument-runtime.py "$current"
+nix build "path:$current" --max-jobs 1 --out-link /tmp/pb-runtime-current-result
+historical_pumpkin=$(nix develop .#baseline --command sh -c 'command -v pumpkin')
+PUMPKINBRIDGE_STATE_ROOT=$(mktemp -d) nix develop --command bash scripts/run-runtime-baseline.sh \
+  /tmp/pb-runtime-current-result/bin/pumpkinbridge /tmp/pb-runtime-upstream/target/release/bridgetest "$historical_pumpkin"
+```
+
+Each retained run has `process.csv` (bridge RSS and CPU ticks), `runtime.csv`
+(bridge-local timing and queue/cache samples), `runtime.log` (client terrain
+timing and phases), and the server and bridge logs. Run
+`nix develop --command python3 scripts/summarize-runtime.py RUN_DIRECTORY`
+to summarize these samples. The client is headless, so terrain time includes
+server and loopback delivery but excludes graphical rendering. Bridge-local
+conversion and control timings do not include network transit. Both bridges
+exit at disconnect, so post-session reclamation is measured as process teardown.
+
+### Protocol 777 pilot (incomplete)
+
+This run used one chat packet per second and held forward movement during
+traversal. Pumpkin applied its chat spam limit after 265 messages, ending
+the run early. The bridge then panicked when reading a removed position
+component. The pilot does not establish clean teardown or a paired baseline.
+The paired harness sends chat every five seconds and uses 18 console
+teleports, 16 blocks apart and 15 seconds apart, for repeatable chunk
+traversal. That workload measures chunk streaming under relocation.
+
+| Phase | Samples | Median RSS (MiB) | Peak RSS (MiB) | RSS change (MiB) | Mean CPU (cores) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Idle | 30 | 14.73 | 14.73 | 0.00 | 0.000 |
+| Connected | 59 | 233.03 | 270.70 | 87.83 | 0.227 |
+| Traversal, interrupted | 205 | 274.58 | 274.58 | 3.88 | 0.168 |
+
+| Bridge-local region | Samples | p50 (ns) | p95 (ns) |
+| --- | ---: | ---: | ---: |
+| MapBlock conversion | 8,442 | 26,405 | 44,556 |
+| Movement handler | 5,247 | 53,710 | 62,403 |
+| Chat handler | 265 | 3,708 | 7,958 |
+
+First MapBlock arrived 138,342,479 ns after ClientReady. The 3 × 3
+footprint took 5,617,411,594 ns. Conversion throughput was 12,814.54
+MapBlocks per second of measured conversion time. The sampled upstream
+queue peaked at 271 events. The light cache grew from 24 to 8,352 sections,
+with 68,419,584 bytes of light payload at peak. Last observed RSS was
+287,920,128 bytes. The retained pilot logs and raw CSVs are in
+`/tmp/pumpkinbridge-4yw18jz_`.
+
+### Three protocol 777 repetitions
+
+Each run reached the last waypoint after 288 blocks of horizontal
+relocation. Pumpkin logged all 18 teleports and the headless client
+reported the final X/Z coordinates. The original validator rejected these
+runs because its extra console selector produced no marker. The retained
+logs establish the route, and the harness now checks those confirmations.
+All three processes exited with status 0.
+
+| Run | Idle median/peak RSS (MiB) | Connected median/peak RSS (MiB) | Traversal median/peak RSS (MiB) | Traversal RSS growth (MiB) | Mean CPU, idle/connected/traversal (cores) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 777-1 | 14.71 / 14.71 | 233.29 / 271.30 | 302.68 / 348.57 | 77.27 | 0.000 / 0.221 / 0.160 |
+| 777-2 | 14.72 / 14.72 | 237.21 / 269.76 | 301.14 / 347.17 | 77.41 | 0.000 / 0.215 / 0.160 |
+| 777-3 | 14.66 / 14.66 | 236.23 / 272.59 | 303.96 / 349.81 | 77.23 | 0.000 / 0.217 / 0.158 |
+
+| Run | ClientReady to first/3 × 3 (ns) | Conversion n / p50 / p95 (ns) | MapBlocks per measured conversion second | Movement n / p50 / p95 (ns) | Chat n / p50 / p95 (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 777-1 | 1,600,624,717 / 7,211,126,648 | 16,339 / 27,379 / 46,674 | 12,284.78 | 7,170 / 48,170.5 / 77,093 | 73 / 3,151 / 6,780 |
+| 777-2 | 123,271,092 / 5,472,573,703 | 16,226 / 27,044 / 46,292 | 11,356.22 | 7,172 / 42,214 / 76,080 | 73 / 3,196 / 7,867 |
+| 777-3 | 334,199,127 / 5,874,712,591 | 16,165 / 27,006 / 46,073 | 11,730.59 | 7,188 / 42,372.5 / 72,921 | 73 / 2,781 / 7,412 |
+
+| Run | Queue first/peak/final | Light sections first/peak/final | Final live RSS (bytes) | Observed teardown upper bound (s) |
+| --- | ---: | ---: | ---: | ---: |
+| 777-1 | 0 / 132 / 0 | 0 / 16,104 / 16,104 | 365,502,464 | 1.051 |
+| 777-2 | 1 / 61 / 0 | 24 / 16,104 / 16,104 | 364,036,096 | 1.053 |
+| 777-3 | 9 / 101 / 0 | 24 / 16,104 / 16,104 | 366,804,992 | 1.047 |
+
+Each run recorded 30 idle, 59 connected, and 300 traversal process samples.
+Each client received 16,089 unique MapBlock positions by the end. The light
+cache peaked at 131,923,968 payload bytes in every run. The teardown upper
+bound includes the fixture's one-second disconnect grace period.
+
+### Pinned BridgeTest protocol 776 results
+
+The upstream release built from its original locked sources with the same
+instrumentation. All three runs aborted before ClientReady. In each,
+`src/s2c/defs.rs:740` panicked while generating item definitions because an
+item had neither a matching item texture mapping nor a block texture
+fallback. The harness provisioned the same curated media catalog for both
+versions. The historical implementation requires additional item mapping
+coverage to reach gameplay. M0 is closed with the PumpkinBridge baseline
+and upstream idle measurements. The connected BridgeTest results and
+paired comparison are unavailable from this setup.
+
+| Run | Idle samples | Median/peak idle RSS (MiB) | Mean idle CPU (cores) |
+| --- | ---: | ---: | ---: |
+| 776-1 | 30 | 14.85 / 14.85 | 0.000 |
+| 776-2 | 30 | 14.73 / 14.73 | 0.000 |
+| 776-3 | 30 | 14.85 / 14.85 | 0.000 |
+
+The six run directories, including the original validator outcomes, full
+samples, effective server configuration and logs, are retained locally
+under `/tmp/pb-runtime-pairs.xKn3cP`.
 
 | Metric | Target |
 | --- | --- |

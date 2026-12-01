@@ -48,53 +48,7 @@ fn count(items: &[ItemStackUpdate], name: &str) -> u16 {
 #[tokio::test]
 #[ignore = "requires the isolated Pumpkin and bridge started by scripts/local-test.py"]
 async fn craft_then_disconnect() {
-    let address = std::env::var("PUMPKINBRIDGE_TEST_ADDRESS")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let mut client = LuantiClient::connect(address).await.unwrap();
-    client
-        .send(ToServerCommand::Init(Box::new(InitSpec {
-            serialization_ver_max: 29,
-            supp_compr_modes: 0,
-            min_net_proto_version: 52,
-            max_net_proto_version: 52,
-            user_name: "BridgeSmoke".into(),
-        })))
-        .unwrap();
-    assert!(matches!(
-        receive(&mut client, "Hello").await,
-        ToClientCommand::Hello(_)
-    ));
-    client
-        .send(ToServerCommand::FirstSrp(Box::new(FirstSrpSpec {
-            salt: vec![1],
-            verification_key: vec![1],
-            is_empty: false,
-        })))
-        .unwrap();
-    assert!(matches!(
-        receive(&mut client, "AuthAccept").await,
-        ToClientCommand::AuthAccept(_)
-    ));
-    client
-        .send(ToServerCommand::Init2(Box::new(Init2Spec { lang: None })))
-        .unwrap();
-    while !matches!(
-        receive(&mut client, "node definitions").await,
-        ToClientCommand::Nodedef(_)
-    ) {}
-    client
-        .send(ToServerCommand::ClientReady(Box::new(ClientReadySpec {
-            major_ver: 5,
-            minor_ver: 18,
-            patch_ver: 0,
-            reserved: 0,
-            full_ver: "pumpkinbridge-fixture".into(),
-            formspec_ver: Some(7),
-        })))
-        .unwrap();
-
+    let (mut client, _) = connect_ready().await;
     let mut inventory = HashMap::new();
     inventory_until(&mut client, &mut inventory, "initial inventory", |inv| {
         inv.contains_key("main")
@@ -167,4 +121,166 @@ async fn craft_then_disconnect() {
     .await
     .expect("bridge did not terminate downstream after Pumpkin kicked the player");
     println!("Fixture observed upstream-initiated disconnect");
+}
+
+async fn connect_ready() -> (LuantiClient, std::time::Instant) {
+    let address = std::env::var("PUMPKINBRIDGE_TEST_ADDRESS")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut client = LuantiClient::connect(address).await.unwrap();
+    client
+        .send(ToServerCommand::Init(Box::new(InitSpec {
+            serialization_ver_max: 29,
+            supp_compr_modes: 0,
+            min_net_proto_version: 52,
+            max_net_proto_version: 52,
+            user_name: "BridgeSmoke".into(),
+        })))
+        .unwrap();
+    assert!(matches!(
+        receive(&mut client, "Hello").await,
+        ToClientCommand::Hello(_)
+    ));
+    client
+        .send(ToServerCommand::FirstSrp(Box::new(FirstSrpSpec {
+            salt: vec![1],
+            verification_key: vec![1],
+            is_empty: false,
+        })))
+        .unwrap();
+    assert!(matches!(
+        receive(&mut client, "AuthAccept").await,
+        ToClientCommand::AuthAccept(_)
+    ));
+    client
+        .send(ToServerCommand::Init2(Box::new(Init2Spec { lang: None })))
+        .unwrap();
+    while !matches!(
+        receive(&mut client, "node definitions").await,
+        ToClientCommand::Nodedef(_)
+    ) {}
+    let ready_sent = std::time::Instant::now();
+    client
+        .send(ToServerCommand::ClientReady(Box::new(ClientReadySpec {
+            major_ver: 5,
+            minor_ver: 18,
+            patch_ver: 0,
+            reserved: 0,
+            full_ver: "pumpkinbridge-fixture".into(),
+            formspec_ver: Some(7),
+        })))
+        .unwrap();
+
+    (client, ready_sent)
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/local-test.py benchmark"]
+async fn runtime_benchmark() {
+    use luanti_protocol::types::PlayerPos;
+    use std::collections::HashSet;
+
+    let (mut client, started) = connect_ready().await;
+    let mut position = glam::Vec3::ZERO;
+    let mut origin = None;
+    let mut blocks = HashSet::new();
+    let mut first = None;
+    let initial = tokio::time::timeout(Duration::from_secs(120), async {
+        loop {
+            match receive(&mut client, "initial terrain").await {
+                ToClientCommand::MovePlayer(packet) => {
+                    position = packet.pos;
+                    origin.get_or_insert((position / 160.0).floor().as_ivec3());
+                }
+                ToClientCommand::Blockdata(packet) => {
+                    first.get_or_insert_with(|| started.elapsed().as_nanos());
+                    blocks.insert(packet.pos);
+                    client
+                        .send(ToServerCommand::GotBlocks(Box::new(GotBlocksSpec {
+                            blocks: vec![packet.pos],
+                        })))
+                        .unwrap();
+                }
+                _ => {}
+            }
+            if let Some(center) = origin
+                && (-1..=1).all(|x| {
+                    (-1..=1).all(|z| {
+                        blocks.contains(&glam::i16vec3(
+                            (center.x + x) as i16,
+                            center.y as i16,
+                            (center.z + z) as i16,
+                        ))
+                    })
+                })
+            {
+                return (first.unwrap(), started.elapsed().as_nanos());
+            }
+        }
+    })
+    .await
+    .expect("initial 3x3 MapBlock footprint did not arrive");
+    println!("BENCH terrain {} {}", initial.0, initial.1);
+    while let ToClientCommand::MovePlayer(packet) = loop {
+        let packet = receive(&mut client, "benchmark start teleport").await;
+        if matches!(packet, ToClientCommand::MovePlayer(_)) {
+            break packet;
+        }
+    } {
+        position = packet.pos;
+        if (position - glam::vec3(-170.0, 1695.0, 470.0)).length() < 1.0 {
+            break;
+        }
+    }
+    println!("BENCH connected");
+
+    let mut movement = tokio::time::interval(Duration::from_millis(50));
+    movement.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut chat = tokio::time::interval(Duration::from_secs(5));
+    chat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut chat_count = 0;
+    for (phase, duration) in [("connected", 60), ("traversal", 300)] {
+        if phase == "traversal" {
+            println!("BENCH traversal");
+        }
+        let deadline = tokio::time::sleep(Duration::from_secs(duration));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                _ = &mut deadline => break,
+                _ = movement.tick() => client.send(ToServerCommand::Playerpos(Box::new(PlayerPosCommand {
+                    player_pos: PlayerPos {
+                        position, speed: glam::Vec3::ZERO, pitch: 0.0, yaw: 0.0,
+                        keys_pressed: 0, fov: 1.0, wanted_range: 128, camera_inverted: false,
+                        movement_speed: 0.0, movement_direction: 0.0,
+                    },
+                }))).unwrap(),
+                _ = chat.tick() => {
+                    chat_count += 1;
+                    client.send(ToServerCommand::TSChatMessage(Box::new(TSChatMessageSpec {
+                        message: format!("runtime-benchmark-{chat_count}"),
+                    }))).unwrap();
+                }
+                packet = client.recv() => match packet.expect("bridge disconnected during benchmark") {
+                    ToClientCommand::MovePlayer(packet) => position = packet.pos,
+                    ToClientCommand::Blockdata(packet) => {
+                        blocks.insert(packet.pos);
+                        client.send(ToServerCommand::GotBlocks(Box::new(GotBlocksSpec {
+                            blocks: vec![packet.pos],
+                        }))).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        println!("BENCH {phase}_end {} {position:?}", blocks.len());
+    }
+    let disconnect_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    println!("BENCH disconnect {disconnect_ns}");
+    drop(client);
+    tokio::time::sleep(Duration::from_secs(1)).await;
 }

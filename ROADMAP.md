@@ -18,7 +18,10 @@
 
 ## Milestones
 
-- M0. Complete the unmodified BridgeTest release build and baseline metrics.
+- M0. Closed. Three PumpkinBridge runtime runs and three upstream BridgeTest
+  idle measurements are recorded. BridgeTest built successfully, then
+  panicked before ClientReady in every run. Connected upstream measurements
+  are unavailable. See [runtime baseline](BENCHMARKS.md#runtime-baseline).
 - M1. Ground traversal verified on 776 and 777. Swimming parity remains open.
 - M2. Expand the curated Mineclonia texture subset to nodes, items, entities,
   geometry and sounds. Measure coverage and reproducibility.
