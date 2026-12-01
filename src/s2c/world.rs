@@ -57,18 +57,26 @@ pub fn build_node_array(
     nodes
 }
 
-pub async fn initialize_16node_chunk(
+struct SectionResources<'a> {
+    light: &'a mut state::LightCache,
+    media: &'a state::MediaState,
+    particles: &'a mut state::ParticleSpawnerState,
+}
+
+async fn initialize_16node_chunk(
     section: state::MinecraftSectionPos,
     conn: &LuantiConnection,
     state_arr: [BlockState; 4096],
     cave_air_glow: bool,
     update_spawners: bool,
-    sky_levels: Option<&[u8; 4096]>,
-    block_levels: Option<&[u8; 4096]>,
-    light_cache: &mut state::LightCache,
-    media_state: &state::MediaState,
-    particle_spawners: &mut state::ParticleSpawnerState,
+    lighting: Option<(&[u8; 4096], &[u8; 4096])>,
+    resources: SectionResources<'_>,
 ) {
+    let SectionResources {
+        light: light_cache,
+        media: media_state,
+        particles: particle_spawners,
+    } = resources;
     let state::MinecraftSectionPos {
         x: x_pos,
         y: y_pos,
@@ -99,8 +107,8 @@ pub async fn initialize_16node_chunk(
     );
 
     // light data gets cached for later block updates
-    let nodes = match (sky_levels, block_levels) {
-        (Some(sky), Some(block)) => {
+    let nodes = match lighting {
+        Some((sky, block)) => {
             light_cache.store(section, sky, block);
             build_node_array(
                 &state_arr,
@@ -380,11 +388,12 @@ impl PendingChunk {
             nodes,
             self.is_nether,
             true,
-            Some(&self.light.sky[index]),
-            Some(&self.light.block[index]),
-            &mut state.light,
-            &state.media,
-            &mut state.particles,
+            Some((&self.light.sky[index], &self.light.block[index])),
+            SectionResources {
+                light: &mut state.light,
+                media: &state.media,
+                particles: &mut state.particles,
+            },
         )
         .await;
         self.next += 1;
@@ -466,10 +475,11 @@ pub async fn section_block_update(
         player_state.current_dimension == Dimensions::Nether,
         true,
         None,
-        None,
-        light_cache,
-        media_state,
-        particle_spawners,
+        SectionResources {
+            light: light_cache,
+            media: media_state,
+            particles: particle_spawners,
+        },
     )
     .await;
 }
@@ -664,11 +674,12 @@ impl PendingLight {
                 nodes,
                 self.is_nether,
                 false,
-                Some(sky),
-                Some(block),
-                &mut proxy.light,
-                &proxy.media,
-                &mut proxy.particles,
+                Some((sky, block)),
+                SectionResources {
+                    light: &mut proxy.light,
+                    media: &proxy.media,
+                    particles: &mut proxy.particles,
+                },
             )
             .await;
         }
@@ -722,10 +733,11 @@ pub async fn resend_destination(
             proxy.player.current_dimension == Dimensions::Nether,
             true,
             None,
-            None,
-            &mut proxy.light,
-            &proxy.media,
-            &mut proxy.particles,
+            SectionResources {
+                light: &mut proxy.light,
+                media: &proxy.media,
+                particles: &mut proxy.particles,
+            },
         )
         .await;
     }

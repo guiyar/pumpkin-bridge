@@ -53,11 +53,13 @@ pub async fn inventory_action(
             to_i,
         } => {
             move_item(
-                count,
-                from_list,
-                from_i,
-                to_list,
-                to_i,
+                InventoryMove {
+                    count,
+                    from_list,
+                    from_i,
+                    to_list,
+                    to_i,
+                },
                 mc_client,
                 inventory_state,
                 container,
@@ -253,17 +255,28 @@ fn perform_move(
     }
 }
 
-pub async fn move_item(
+struct InventoryMove {
     count: u16,
     from_list: String,
     from_i: i16,
     to_list: String,
     to_i: Option<i16>,
+}
+
+async fn move_item(
+    movement: InventoryMove,
     mc_client: &mut Client,
     inventory_state: &mut state::InventoryState,
     container: &mut Option<state::ContainerState>,
     luanti_conn: &mut LuantiConnection,
 ) {
+    let InventoryMove {
+        count,
+        from_list,
+        from_i,
+        to_list,
+        to_i,
+    } = movement;
     let Some(to_i) = to_i else {
         warn!("Client sent InventoryAction::Move without a destination slot, ignoring.");
         return;
