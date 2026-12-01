@@ -488,10 +488,15 @@ enabled = false
             benchmark(args, stack, directory, environment, pumpkin, bridge, luanti)
             return
         if args.mode == "inventory":
-            client = start(stack, "inventory", [
+            fixture = args.inventory_fixture
+            command = [
                 "cargo", "test", "--release", "--locked", "--test", "pumpkin_inventory",
                 "craft_then_disconnect", "--", "--ignored", "--nocapture",
-            ], directory, {**environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{luanti}"},
+            ] if fixture is None else [
+                str(fixture.resolve()), "craft_then_disconnect", "--ignored", "--nocapture",
+            ]
+            client = start(stack, "inventory", command, directory,
+                {**environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{luanti}"},
                 cwd=Path(__file__).resolve().parents[1])
             verify_inventory(pumpkin, bridge, client, directory, args.timeout)
             return
@@ -538,6 +543,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory", "benchmark", "sessions"])
     parser.add_argument("--bridge", default="pumpkinbridge")
+    parser.add_argument("--inventory-fixture", type=Path, help="Use an existing Cargo test executable")
     parser.add_argument("--minecraft-port", type=int, default=0)
     parser.add_argument("--java-protocol", type=int, choices=(776, 777), default=777)
     parser.add_argument("--luanti-port", type=int, default=0)
