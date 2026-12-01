@@ -22,8 +22,11 @@
 - Distinguish source compatibility, build results, protocol smoke tests and
   graphical gameplay verification when recording results in ROADMAP.md.
 
-- Format Rust with the pinned rustfmt and check it with
-  `cargo fmt --all -- --check` in the Nix shell. Clippy correctness findings
+- Before committing Rust changes, format and lint with the pinned tools.
+  Run `nix develop .#rust --command cargo fmt --all`, then
+  `nix develop .#rust --command cargo fmt --all -- --check` and
+  `nix develop .#rust --command cargo clippy --release --workspace --all-targets --locked`.
+  Fix new findings before committing. Clippy correctness findings
   fail the check, as do production unwraps, expects and explicit panics.
   Document local exceptions for checked source-data invariants and tests.
   Complexity and function length guide review.
