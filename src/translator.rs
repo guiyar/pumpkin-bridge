@@ -127,8 +127,15 @@ pub async fn client_handler(
     let mut hold = Some(tokio::time::Instant::now() + Duration::from_secs(30));
     let mut target = None;
     let mut awaiting_position = true;
+    let mut pending_chunk: Option<s2c::world::PendingChunk> = None;
+    let mut last_ack_progress = tokio::time::Instant::now();
     use azalea::protocol::packets::game::ClientboundGamePacket;
     loop {
+        let window_open =
+            proxy_state.light.delivery.outstanding() < state::world::STREAMING_MAPBLOCK_WINDOW;
+        if pending_chunk.is_none() || window_open {
+            last_ack_progress = tokio::time::Instant::now();
+        }
         tokio::select! {
             failure = &mut upstream_failure => return Err(relay_failure(failure)),
             // recieve data over the LuantiConnection
@@ -160,7 +167,11 @@ pub async fn client_handler(
                 }
                 match &command {
                     ToServerCommand::GotBlocks(packet) => {
+                        let before = proxy_state.light.delivery.outstanding();
                         for block in &packet.blocks { proxy_state.light.delivery.acknowledge(state::world::LuantiMapBlockPos::from_packet(*block)); }
+                        if proxy_state.light.delivery.outstanding() < before {
+                            last_ack_progress = tokio::time::Instant::now();
+                        }
                     }
                     ToServerCommand::Deletedblocks(packet) => {
                         for block in &packet.blocks {
@@ -175,7 +186,7 @@ pub async fn client_handler(
                 }
                 c2s::process(command, luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
-            t = mc_conn.recv() => {
+            t = mc_conn.recv(), if pending_chunk.is_none() => {
                 let Some(event) = t else {
                     info!("Minecraft connection closed");
                     break;
@@ -185,6 +196,12 @@ pub async fn client_handler(
                     break;
                 }
                 if let azalea::events::Event::Packet(packet) = &event {
+                    if let ClientboundGamePacket::LevelChunkWithLight(chunk) = &**packet {
+                        pending_chunk = s2c::world::prepare_level_chunk(
+                            chunk, &mc_client, proxy_state.player.current_dimension,
+                        );
+                        continue;
+                    }
                     if let ClientboundGamePacket::ForgetLevelChunk(packet) = &**packet
                         && let Some(pos) = state::world::checked_mapblock(packet.pos.x, 0, packet.pos.z)
                     {
@@ -214,6 +231,16 @@ pub async fn client_handler(
                 }
                 s2c::process(event, luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
+            _ = tokio::task::yield_now(), if pending_chunk.is_some() && window_open => {
+                if let Some(chunk) = pending_chunk.as_mut()
+                    && chunk.send_next(luanti_conn, &mut proxy_state).await
+                {
+                    pending_chunk = None;
+                }
+            },
+            _ = tokio::time::sleep_until(last_ack_progress + Duration::from_secs(15)), if pending_chunk.is_some() && !window_open => {
+                anyhow::bail!("Luanti terrain acknowledgements stalled");
+            },
             _ = stream.next() => {
                 if let Some(last) = resource_sample.as_mut()
                     && last.elapsed() >= Duration::from_secs(1)
@@ -231,7 +258,7 @@ pub async fn client_handler(
         if let Some(required) =
             terrain_requirement(hold, target.as_ref(), tokio::time::Instant::now())?
         {
-            if !proxy_state.light.delivery.ready(&required) {
+            if window_open && !proxy_state.light.delivery.ready(&required) {
                 s2c::world::resend_destination(
                     &required,
                     luanti_conn,
@@ -259,6 +286,8 @@ const MAX_UPSTREAM_EVENTS: usize = 4096;
 enum UpstreamRelayError {
     #[error("Minecraft event queue exceeded the session limit ({0} events)")]
     Overloaded(usize),
+    #[error("Minecraft disconnected")]
+    Disconnected,
     #[error("Minecraft event stream closed")]
     Closed,
 }
@@ -273,6 +302,10 @@ fn relay_events(
     let (failure, failed) = tokio::sync::oneshot::channel();
     tokio::task::spawn_local(async move {
         while let Some(event) = upstream.recv().await {
+            if matches!(event, azalea::Event::Disconnect(_)) {
+                let _ = failure.send(UpstreamRelayError::Disconnected);
+                return;
+            }
             let depth = upstream.len() + (MAX_UPSTREAM_EVENTS - sender.capacity()) + 1;
             if depth > MAX_UPSTREAM_EVENTS {
                 let _ = failure.send(UpstreamRelayError::Overloaded(depth));

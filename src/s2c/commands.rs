@@ -34,18 +34,7 @@ pub async fn process(
             ClientboundGamePacket::ChunkBatchFinished(_) => {
                 s2c::world::chunk_batch_finished(&mut proxy_state.chunk_batch)
             }
-            ClientboundGamePacket::LevelChunkWithLight(chunk_packet) => {
-                s2c::world::send_level_chunk(
-                    &chunk_packet,
-                    luanti_conn,
-                    mc_client,
-                    &mut proxy_state.player,
-                    &mut proxy_state.light,
-                    &proxy_state.media,
-                    &mut proxy_state.particles,
-                )
-                .await
-            }
+            ClientboundGamePacket::LevelChunkWithLight(_) => (), // scheduled by the session loop
             ClientboundGamePacket::LightUpdate(lightupdate_packet) => {
                 s2c::world::light_update(
                     &lightupdate_packet,

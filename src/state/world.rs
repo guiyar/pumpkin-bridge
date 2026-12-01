@@ -213,25 +213,36 @@ impl LuantiMapBlockPos {
     }
 }
 
+pub const STREAMING_MAPBLOCK_WINDOW: usize = 256;
+
 #[derive(Clone, Default)]
 pub struct TerrainDelivery {
     available: std::collections::HashSet<LuantiMapBlockPos>,
     resident: std::collections::HashSet<LuantiMapBlockPos>,
     pending: std::collections::HashMap<LuantiMapBlockPos, std::collections::VecDeque<bool>>,
+    outstanding: usize,
 }
 
 impl TerrainDelivery {
+    pub fn outstanding(&self) -> usize {
+        self.outstanding
+    }
+
     pub fn sent(&mut self, block: LuantiMapBlockPos, terrain: bool) {
         if terrain {
             self.resident.insert(block);
         }
         self.pending.entry(block).or_default().push_back(terrain);
+        self.outstanding += 1;
     }
 
     pub fn acknowledge(&mut self, block: LuantiMapBlockPos) {
         if let Some(queue) = self.pending.get_mut(&block) {
-            if queue.pop_front() == Some(true) {
-                self.available.insert(block);
+            if let Some(terrain) = queue.pop_front() {
+                self.outstanding -= 1;
+                if terrain {
+                    self.available.insert(block);
+                }
             }
             if queue.is_empty() {
                 self.pending.remove(&block);

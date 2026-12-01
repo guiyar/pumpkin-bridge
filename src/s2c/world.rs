@@ -297,19 +297,22 @@ fn chunk_is_loaded(world: &azalea::world::World, chunk_x: i32, chunk_z: i32) -> 
     world.chunks.get(&ChunkPos::new(chunk_x, chunk_z)).is_some()
 }
 
-pub async fn send_level_chunk(
+pub struct PendingChunk {
+    chunk: Chunk,
+    light: SectionLight,
+    x: i16,
+    z: i16,
+    is_nether: bool,
+    next: usize,
+}
+
+pub fn prepare_level_chunk(
     packet_data: &ClientboundLevelChunkWithLight,
-    luanti_conn: &mut LuantiConnection,
     mc_client: &Client,
-    player_state: &mut state::PlayerState,
-    light_cache: &mut state::LightCache,
-    media_state: &state::MediaState,
-    particle_spawners: &mut state::ParticleSpawnerState,
-) {
-    let Some(geometry) = ChunkGeometry::current(mc_client) else {
-        return;
-    };
-    let is_nether = matches!(player_state.current_dimension, Dimensions::Nether);
+    dimension: Dimensions,
+) -> Option<PendingChunk> {
+    let geometry = ChunkGeometry::current(mc_client)?;
+    let is_nether = matches!(dimension, Dimensions::Nether);
     // Parse packet
     let ClientboundLevelChunkWithLight {
         x: chunk_x_pos,
@@ -317,19 +320,13 @@ pub async fn send_level_chunk(
         chunk_data: chunk_packet_data,
         light_data,
     } = packet_data;
-    if state::world::checked_mapblock(*chunk_x_pos, 0, *chunk_z_pos).is_none() {
-        return;
-    }
+    state::world::checked_mapblock(*chunk_x_pos, 0, *chunk_z_pos)?;
     let ClientboundLevelChunkPacketData {
         heightmaps: chunk_heightmaps,
         buffer: chunk_data,
         block_entities: _,
     } = chunk_packet_data;
 
-    //let chunk_location: ChunkPos = ChunkPos { x: *chunk_x_pos, z: *chunk_z_pos }; // unused
-    // send chunk to the MT client
-    let mut nodearr: [BlockState; 4096] = [BlockState::AIR; 4096];
-    // for each y level (mc chunks go from top to bottom, while mt chunks are 16 nodes high)
     let mut chunk_data_cursor = Cursor::new(chunk_data.as_ref().as_ref());
     let Ok(mc_chunk) = Chunk::read_with_dimension_height(
         Default::default(),
@@ -339,62 +336,55 @@ pub async fn send_level_chunk(
         chunk_heightmaps,
     ) else {
         warn!("Ignoring malformed Minecraft chunk ({chunk_x_pos}, {chunk_z_pos})");
-        return;
+        return None;
     };
-    let Chunk {
-        sections,
-        heightmaps: _,
-    } = &mc_chunk; // heightmaps get ignored, these are just chunk_heightmaps
+    Some(PendingChunk {
+        chunk: mc_chunk,
+        light: decode_section_light(geometry, light_data),
+        x: *chunk_x_pos as i16,
+        z: *chunk_z_pos as i16,
+        is_nether,
+        next: 0,
+    })
+}
 
-    let mut current_state: BlockState;
-    /*
-     * Default (engine-reserved) Nodes according to src/mapnode.h
-     * 125: Unknown (A solid walkable node with the texture unknown_node.png.)
-     * 126: Air (The common material through which the player can walk and which is transparent to light)
-     * 127: Ignored (The stuff unloaded chunks are considered to consist of)
-     */
-
-    // Decode Minecraft light data into per-section day/block light levels.
-    // Sky light goes in Luanti's day bank, block light in the night bank so that
-    // darkness at night and in caves works via Luantis getLightBlend()
-    let section_light = decode_section_light(geometry, light_data);
-    for (section_index, section) in sections.iter().enumerate() {
-        let chunk_y_pos = section_light.base_chunk_y + section_index as i16;
-        // foreach possible section height (-4 .. 20)
-        // for each block in the 16^3 chunke
-        for z in 0..16 {
-            for y in 0..16 {
-                for x in 0..16 {
-                    current_state =
-                        section
-                            .states
-                            .get(azalea::core::position::ChunkSectionBlockPos {
-                                x: x as u8,
-                                y: y as u8,
-                                z: z as u8,
-                            });
-                    // index ranges from 0 (0/0/0) to 4095 (15/15/15), as described in initialize_16node_chunk()
-                    nodearr[x + (y * 16) + (z * 256)] = current_state;
-                }
-            }
-        }
+impl PendingChunk {
+    /// Publish one section in packet order. Returns true when the column is complete.
+    pub async fn send_next(
+        &mut self,
+        conn: &LuantiConnection,
+        state: &mut state::ProxyState,
+    ) -> bool {
+        let index = self.next;
+        let Some(section) = self.chunk.sections.get(index) else {
+            return true;
+        };
+        let nodes = std::array::from_fn(|index| {
+            section.states.get(ChunkSectionBlockPos {
+                x: (index % 16) as u8,
+                y: ((index / 16) % 16) as u8,
+                z: (index / 256) as u8,
+            })
+        });
         initialize_16node_chunk(
             state::MinecraftSectionPos {
-                x: *chunk_x_pos as i16,
-                y: chunk_y_pos,
-                z: *chunk_z_pos as i16,
+                x: self.x,
+                y: self.light.base_chunk_y + index as i16,
+                z: self.z,
             },
-            luanti_conn,
-            nodearr,
-            is_nether,
+            conn,
+            nodes,
+            self.is_nether,
             true,
-            Some(&section_light.sky[section_index]),
-            Some(&section_light.block[section_index]),
-            light_cache,
-            media_state,
-            particle_spawners,
+            Some(&self.light.sky[index]),
+            Some(&self.light.block[index]),
+            &mut state.light,
+            &state.media,
+            &mut state.particles,
         )
         .await;
+        self.next += 1;
+        self.next == self.chunk.sections.len()
     }
 }
 
@@ -683,6 +673,9 @@ pub async fn resend_destination(
         return;
     };
     for &wire in required {
+        if proxy.light.delivery.outstanding() >= state::world::STREAMING_MAPBLOCK_WINDOW {
+            break;
+        }
         if !proxy.light.delivery.needs_send(wire) {
             continue;
         }
