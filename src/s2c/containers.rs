@@ -46,7 +46,9 @@ fn open_container(
     container: &mut Option<state::ContainerState>,
     id: i32,
 ) -> Option<&mut state::ContainerState> {
-    container.as_mut().filter(|open| open.id == id)
+    container
+        .as_mut()
+        .filter(|open| open.id == state::ContainerId(id))
 }
 
 // rebuild the open formspec from the current state and resend it,
@@ -408,12 +410,14 @@ impl ProgressSprite {
     }
 }
 
-fn property(properties: &HashMap<u16, u16>, id: u16) -> u16 {
-    *properties.get(&id).unwrap_or(&0)
+fn property(properties: &HashMap<state::ContainerPropertyId, u16>, id: u16) -> u16 {
+    *properties
+        .get(&state::ContainerPropertyId(id))
+        .unwrap_or(&0)
 }
 
 // (fuel, cook) of furnace bars, 0..=1
-fn furnace_fraction(properties: &HashMap<u16, u16>) -> (f32, f32) {
+fn furnace_fraction(properties: &HashMap<state::ContainerPropertyId, u16>) -> (f32, f32) {
     let fraction = |elapsed: u16, total: u16| match property(properties, total) {
         0 => 0.0,
         total => (property(properties, elapsed) as f32 / total as f32).clamp(0.0, 1.0),
@@ -425,7 +429,7 @@ fn furnace_fraction(properties: &HashMap<u16, u16>) -> (f32, f32) {
 }
 
 // (brew, fuel) of brewing stand bars, 0..=1
-fn brewing_fraction(properties: &HashMap<u16, u16>) -> (f32, f32) {
+fn brewing_fraction(properties: &HashMap<state::ContainerPropertyId, u16>) -> (f32, f32) {
     let brew_time = property(properties, BREW_TIME);
     let fuel_time = property(properties, BREW_FUEL_TIME) as f32;
     // 0 = nothing brewing
@@ -438,7 +442,11 @@ fn brewing_fraction(properties: &HashMap<u16, u16>) -> (f32, f32) {
 }
 
 // ingredient/fuel/result slots, cook+fuel progress sprites
-fn get_furnace_formspec(title: &str, kind: MenuKind, properties: &HashMap<u16, u16>) -> String {
+fn get_furnace_formspec(
+    title: &str,
+    kind: MenuKind,
+    properties: &HashMap<state::ContainerPropertyId, u16>,
+) -> String {
     let name = match kind {
         MenuKind::Smoker => "smoker",
         MenuKind::BlastFurnace => "blast_furnace",
@@ -464,7 +472,10 @@ fn get_furnace_formspec(title: &str, kind: MenuKind, properties: &HashMap<u16, u
 }
 
 // 3 bottle slots + ingredient/fuel slots, brew+fuel progress sprites
-fn get_brewing_stand_formspec(title: &str, properties: &HashMap<u16, u16>) -> String {
+fn get_brewing_stand_formspec(
+    title: &str,
+    properties: &HashMap<state::ContainerPropertyId, u16>,
+) -> String {
     let (brew_pct, fuel_pct) = brewing_fraction(properties);
 
     let gui = gui("brewing_stand");
@@ -487,9 +498,12 @@ fn get_brewing_stand_formspec(title: &str, properties: &HashMap<u16, u16>) -> St
 }
 
 // enchantment hints shown on each of the three option rows, if known
-fn enchantment_hints(mc_client: &Client, properties: &HashMap<u16, u16>) -> [Option<String>; 3] {
+fn enchantment_hints(
+    mc_client: &Client,
+    properties: &HashMap<state::ContainerPropertyId, u16>,
+) -> [Option<String>; 3] {
     std::array::from_fn(|i| {
-        let id = *properties.get(&(ENCHANT_HINT_ID + i as u16))?;
+        let id = *properties.get(&state::ContainerPropertyId(ENCHANT_HINT_ID + i as u16))?;
         if id == u16::MAX {
             return None;
         }
@@ -513,7 +527,10 @@ const ENCHANT_TEXT_X: f32 = 80.0;
 const ENCHANT_TEXT_W: f32 = 86.0;
 
 // grey out optionjs the player cant afford
-pub fn affordable_enchantments(mc_client: &Client, properties: &HashMap<u16, u16>) -> [bool; 3] {
+pub fn affordable_enchantments(
+    mc_client: &Client,
+    properties: &HashMap<state::ContainerPropertyId, u16>,
+) -> [bool; 3] {
     let creative = mc_client
         .component::<PlayerAbilities>()
         .map(|abilities| abilities.instant_break)
@@ -543,7 +560,7 @@ pub fn affordable_enchantments(mc_client: &Client, properties: &HashMap<u16, u16
 fn get_enchantment_formspec(
     mc_client: &Client,
     title: &str,
-    properties: &HashMap<u16, u16>,
+    properties: &HashMap<state::ContainerPropertyId, u16>,
 ) -> String {
     let hints = enchantment_hints(mc_client, properties);
     let affordable = affordable_enchantments(mc_client, properties);
@@ -629,7 +646,7 @@ fn stonecutter_stack_display_keeps_result_count() {
 }
 
 // order relevant, server receives indices into this list!
-fn matching_stonecutter_recipes(
+pub(crate) fn matching_stonecutter_recipes(
     recipes: &[SingleInputEntry],
     input: Option<ItemKind>,
 ) -> Vec<&SingleInputEntry> {
@@ -945,7 +962,7 @@ pub fn open_screen(
     inventory_state.player_inventory_used = false;
     // replaces whatever was open before, dropping its state with it
     let container = container.insert(state::ContainerState::new(
-        *container_id,
+        state::ContainerId(*container_id),
         *menu_type,
         title.to_string(),
     ));
@@ -1006,7 +1023,10 @@ pub fn update_recipes(
 
 // dirty check, returns the progress values as the sprite lengths we would draw
 // prevents subpixel/invisible changes from redrawing (which can flicker the formspec)
-fn progress_bar_pixels(kind: MenuKind, properties: &HashMap<u16, u16>) -> Option<Vec<u16>> {
+fn progress_bar_pixels(
+    kind: MenuKind,
+    properties: &HashMap<state::ContainerPropertyId, u16>,
+) -> Option<Vec<u16>> {
     match kind {
         MenuKind::Furnace | MenuKind::Smoker | MenuKind::BlastFurnace => {
             let (fuel_pct, cook_pct) = furnace_fraction(properties);
@@ -1045,7 +1065,9 @@ pub fn update_progress_bar(
     let Some(container) = open_container(container, packet.container_id) else {
         return;
     };
-    container.properties.insert(packet.id, packet.value);
+    container
+        .properties
+        .insert(state::ContainerPropertyId(packet.id), packet.value);
 
     let Some(progress) = progress_bar_pixels(container.kind, &container.properties) else {
         return; // kind has no progress bar

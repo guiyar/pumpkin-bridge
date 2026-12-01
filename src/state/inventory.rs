@@ -18,7 +18,7 @@ pub struct InventoryState {
 #[derive(Clone)]
 pub struct ContainerState {
     // we could use the ECS, but this is needed for edge detection
-    pub id: i32,
+    pub id: ContainerId,
     // a later ContainerSetData packet needs this to interpret property IDs
     pub kind: MenuKind,
     // a later MerchantOffers/ContainerSetData packet needs to rebuild the full formspec with title
@@ -26,7 +26,7 @@ pub struct ContainerState {
     // trade offers of an open merchant screen, empty until MerchantOffers arrives (or if not a merchant)
     pub trade_offers: Vec<MerchantOffer>,
     // id -> value for ClientboundContainerSetData properties (fuel/cook time etc)
-    pub properties: HashMap<u16, u16>,
+    pub properties: HashMap<ContainerPropertyId, u16>,
     // progress bar sprite lengths last sent to the client, length varies
     // used only to compare and prevent useless resends
     pub last_shown_progress: Vec<u16>,
@@ -40,7 +40,7 @@ pub struct ContainerState {
 }
 
 impl ContainerState {
-    pub fn new(id: i32, kind: MenuKind, title: String) -> Self {
+    pub fn new(id: ContainerId, kind: MenuKind, title: String) -> Self {
         ContainerState {
             id,
             kind,
@@ -54,3 +54,9 @@ impl ContainerState {
         }
     }
 }
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct ContainerId(pub i32);
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub struct ContainerPropertyId(pub u16);

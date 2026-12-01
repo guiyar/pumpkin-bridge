@@ -12,10 +12,18 @@ use luanti_protocol::types::{InventoryAction, InventoryLocation};
 use crate::s2c;
 use crate::state;
 
+struct MinecraftHotbarSlot(u16);
+
+impl MinecraftHotbarSlot {
+    fn from_luanti(index: u16) -> Option<Self> {
+        (index < 9).then_some(Self(index))
+    }
+}
+
 pub fn set_mainhand(mc_client: &mut Client, spec: PlayerItemSpec) {
-    // hotbar_index: 0..8, first..last slot of hotbar
-    let PlayerItemSpec { item: hotbar_index } = spec;
-    mc_client.write_packet(ServerboundSetCarriedItem { slot: hotbar_index });
+    if let Some(slot) = MinecraftHotbarSlot::from_luanti(spec.item) {
+        mc_client.write_packet(ServerboundSetCarriedItem { slot: slot.0 });
+    }
 }
 
 // inventory actions and crafting
@@ -73,46 +81,85 @@ pub async fn inventory_action(
 }
 
 // see https://minecraft.wiki/w/Java_Edition_protocol/Packets?section=96#Set_Container_Content for full indexing of the player inv
-fn to_inv_index(mt_index: u16, mt_list: &str) -> Option<u16> {
-    match mt_list {
-        "armor" if mt_index < 4 => Some(mt_index + 5),
-        "craft" if mt_index < 4 => Some(mt_index + 1),
-        "craftpreview" => Some(0),
-        "offhand" => Some(45),
-        "main" => match mt_index {
-            0..=8 => Some(mt_index + 36),
-            9..=35 => Some(mt_index),
-            _ => None,
+#[derive(Clone, Copy)]
+struct LuantiSlotIndex(u16);
+
+#[derive(Clone, Copy)]
+struct MinecraftPlayerSlot(u16);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MinecraftMenuSlot(u16);
+
+enum InventoryList {
+    Armor,
+    Craft,
+    CraftPreview,
+    Offhand,
+    Main,
+    Container,
+}
+
+impl InventoryList {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "armor" => Self::Armor,
+            "craft" => Self::Craft,
+            "craftpreview" => Self::CraftPreview,
+            "offhand" => Self::Offhand,
+            "main" => Self::Main,
+            "container" => Self::Container,
+            _ => return None,
+        })
+    }
+}
+
+fn to_inv_index(index: LuantiSlotIndex, list: &InventoryList) -> Option<MinecraftPlayerSlot> {
+    let index = index.0;
+    Some(MinecraftPlayerSlot(match list {
+        InventoryList::Armor if index < 4 => index + 5,
+        InventoryList::Craft if index < 4 => index + 1,
+        InventoryList::CraftPreview => 0,
+        InventoryList::Offhand => 45,
+        InventoryList::Main => match index {
+            0..=8 => index + 36,
+            9..=35 => index,
+            _ => return None,
         },
-        _ => None,
-    }
+        _ => return None,
+    }))
 }
 
-// magically convert a luanti (list,index) thing into an index into the currently-open menu
-// needs offset = player_slots_range().min()
-fn shift_to_menu(list: &str, index: u16, offset: u16) -> Option<u16> {
-    if list == "container" {
-        // formspecs set up to match indexing
-        return Some(index);
+fn shift_to_menu(
+    list: &str,
+    index: LuantiSlotIndex,
+    offset: MinecraftMenuSlot,
+) -> Option<MinecraftMenuSlot> {
+    let list = InventoryList::parse(list)?;
+    if matches!(list, InventoryList::Container) {
+        return Some(MinecraftMenuSlot(index.0));
     }
-    let raw = to_inv_index(index, list)?;
-    if list == "main" {
-        // -9 shift to main-only, since we have armor etc in separate lists for luanti
-        (raw - 9).checked_add(offset)
+    let MinecraftPlayerSlot(raw) = to_inv_index(index, &list)?;
+    if matches!(list, InventoryList::Main) {
+        (raw - 9).checked_add(offset.0).map(MinecraftMenuSlot)
     } else {
-        // craft/craftpreview/armor/offhand only ever appear in Menu::Player, not container formspecs
-        // Menu::Player layout matches indexing in to_inv_index
-        Some(raw)
+        Some(MinecraftMenuSlot(raw))
     }
 }
 
-fn drop_via(handle: &ContainerHandleRef, slot_index: u16, slot_count: i32, count: u16) {
+fn drop_via(
+    handle: &ContainerHandleRef,
+    slot_index: MinecraftMenuSlot,
+    slot_count: i32,
+    count: u16,
+) {
     if slot_count <= count.into() {
-        handle.click(ClickOperation::Throw(ThrowClick::All { slot: slot_index }))
+        handle.click(ClickOperation::Throw(ThrowClick::All {
+            slot: slot_index.0,
+        }))
     } else {
         for _ in 0..count {
             handle.click(ClickOperation::Throw(ThrowClick::Single {
-                slot: slot_index,
+                slot: slot_index.0,
             }))
         }
     }
@@ -139,14 +186,18 @@ pub fn drop_item(
     let Ok(from_i) = u16::try_from(from_i) else {
         return;
     };
-    let Some(slot_index) = shift_to_menu(from_list.as_str(), from_i, offset) else {
+    let Some(slot_index) = shift_to_menu(
+        from_list.as_str(),
+        LuantiSlotIndex(from_i),
+        MinecraftMenuSlot(offset),
+    ) else {
         warn!(
             "Client sent InventoryAction::Drop from unknown list \"{}\"@{}, ignoring.",
             from_list, from_i
         );
         return;
     };
-    let Some(slot) = menu.slot(slot_index as usize) else {
+    let Some(slot) = menu.slot(usize::from(slot_index.0)) else {
         return;
     };
     let slot_count = slot.count();
@@ -176,28 +227,28 @@ pub fn drop_item(
 // minecraft doesn't let us move arbitrary amounts, so this function may need several clicks
 fn perform_move(
     handle: &ContainerHandleRef,
-    index_from: u16,
-    index_to: u16,
+    index_from: MinecraftMenuSlot,
+    index_to: MinecraftMenuSlot,
     count: u16,
     src_count: u16,
 ) {
     handle.click(ClickOperation::Pickup(PickupClick::Left {
-        slot: Some(index_from),
+        slot: Some(index_from.0),
     }));
     if count >= src_count {
         // move entire stack
         handle.click(ClickOperation::Pickup(PickupClick::Left {
-            slot: Some(index_to),
+            slot: Some(index_to.0),
         }));
     } else {
         // deposit stack item-for item, put remainder back
         for _ in 0..count {
             handle.click(ClickOperation::Pickup(PickupClick::Right {
-                slot: Some(index_to),
+                slot: Some(index_to.0),
             }));
         }
         handle.click(ClickOperation::Pickup(PickupClick::Left {
-            slot: Some(index_from),
+            slot: Some(index_from.0),
         }));
     }
 }
@@ -237,14 +288,22 @@ pub async fn move_item(
     let (Ok(from_i), Ok(to_i)) = (u16::try_from(from_i), u16::try_from(to_i)) else {
         return;
     };
-    let Some(index_from) = shift_to_menu(from_list.as_str(), from_i, offset) else {
+    let Some(index_from) = shift_to_menu(
+        from_list.as_str(),
+        LuantiSlotIndex(from_i),
+        MinecraftMenuSlot(offset),
+    ) else {
         warn!(
             "Client sent InventoryAction::Move from unknown list \"{}\"@{}, ignoring.",
             from_list, from_i
         );
         return;
     };
-    let Some(index_to) = shift_to_menu(to_list.as_str(), to_i, offset) else {
+    let Some(index_to) = shift_to_menu(
+        to_list.as_str(),
+        LuantiSlotIndex(to_i),
+        MinecraftMenuSlot(offset),
+    ) else {
         warn!(
             "Client sent InventoryAction::Move to unknown list \"{}\"@{}, ignoring.",
             to_list, to_i
@@ -253,9 +312,10 @@ pub async fn move_item(
     };
 
     // prevent moving into or taking partial from merchant result
-    let is_merchant_result = matches!(menu, inventory::Menu::Merchant { .. }) && index_from == 2;
+    let is_merchant_result =
+        matches!(menu, inventory::Menu::Merchant { .. }) && index_from == MinecraftMenuSlot(2);
 
-    let Some(src_slot) = menu.slot(index_from as usize) else {
+    let Some(src_slot) = menu.slot(usize::from(index_from.0)) else {
         // client tried to pick up an empty slot
         return;
     };
@@ -301,7 +361,7 @@ pub async fn craft_item(
     let crafting_menu = match container.as_ref() {
         Some(container) => {
             container.kind == azalea::registry::builtin::MenuKind::Crafting
-                && container.id == handle.id()
+                && container.id == state::ContainerId(handle.id())
         }
         None => handle.id() == 0 && inventory_state.player_inventory_used,
     };
@@ -316,13 +376,25 @@ pub async fn craft_item(
 
 #[cfg(test)]
 mod tests {
-    use super::shift_to_menu;
+    use super::{LuantiSlotIndex, MinecraftMenuSlot, shift_to_menu};
 
     #[test]
     fn rejects_out_of_range_inventory_slots() {
-        assert_eq!(shift_to_menu("craft", 3, 9), Some(4));
-        assert_eq!(shift_to_menu("craft", u16::MAX, 9), None);
-        assert_eq!(shift_to_menu("armor", 4, 9), None);
-        assert_eq!(shift_to_menu("main", 0, u16::MAX), None);
+        assert_eq!(
+            shift_to_menu("craft", LuantiSlotIndex(3), MinecraftMenuSlot(9)),
+            Some(MinecraftMenuSlot(4))
+        );
+        assert_eq!(
+            shift_to_menu("craft", LuantiSlotIndex(u16::MAX), MinecraftMenuSlot(9)),
+            None
+        );
+        assert_eq!(
+            shift_to_menu("armor", LuantiSlotIndex(4), MinecraftMenuSlot(9)),
+            None
+        );
+        assert_eq!(
+            shift_to_menu("main", LuantiSlotIndex(0), MinecraftMenuSlot(u16::MAX)),
+            None
+        );
     }
 }
