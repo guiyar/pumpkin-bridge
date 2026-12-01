@@ -228,3 +228,33 @@ covers full-column streaming and destination resends. Incremental light
 updates and dimension reset sends still use their existing paths.
 
 The retained window run is in `/tmp/pumpkinbridge-v2i02456`.
+
+### Control timing with the shared terrain window
+
+A protocol 777 run on the shared terrain window (`59d41cb` plus timing
+probes) completed all 18 waypoints and delivered 16,089 distinct MapBlocks.
+Use the benchmark command above to reproduce the workload. Pass the run
+directory printed by the harness to `scripts/summarize-runtime.py`.
+
+| Metric | Samples | p95 |
+| --- | ---: | ---: |
+| Luanti movement and chat handler time | 6,940 | ≤0.10 ms |
+| Bridge relay enqueue to upstream event dispatch | 7,221 | >100 ms |
+| One terrain publication turn | 16,253 | ≤5 ms |
+| Chat round trip during the connected phase | 12 | 3,597 ms |
+| Chat round trip during traversal | 60 | 82.9 ms |
+
+Bridge-local values are histogram bounds. Handler timing starts once
+Luanti's command has been selected, and excludes commands suppressed while
+terrain readiness holds movement. Relay timing covers all upstream event
+types and starts after the Azalea receiver has yielded the event. Chat round
+trip includes the client, both transports, Pumpkin, and bridge scheduling.
+
+The run met the 2 ms p95 translation target for the measured handlers.
+The relay delay and chat round trip show that fast handlers alone do not
+establish responsive gameplay. In particular, the connected phase still
+includes ongoing world loading after the initial footprint appears.
+The run does not attribute that delay to a specific queue or component.
+
+Initial terrain footprint took 5.76 s. Peak sampled relay depth was 131.
+Peak traversal RSS was 195.88 MiB, and post-disconnect RSS held at 194.80 MiB.
