@@ -22,6 +22,7 @@ pub async fn client_handler(
     luanti_conn: &mut LuantiConnection,
     settings: Config,
     upstream: ServerAddr,
+    texture_resolution: u16,
     session: &mut handshake::UpstreamSession,
 ) -> Result<()> {
     // initialize global state
@@ -48,13 +49,14 @@ pub async fn client_handler(
     }
     let media = tokio::task::spawn_blocking(s2c::media::MediaCatalog::load)
         .await
+        .context("Joining media catalog task")?
         .context("Loading media catalog")?;
     luanti_conn
         .send(media.announcement())
         .context("Announcing media to Luanti")?;
 
     s2c::defs::register_items(luanti_conn, &proxy_state.media).await;
-    s2c::defs::register_nodes(luanti_conn, &mut proxy_state.media, &settings).await;
+    s2c::defs::register_nodes(luanti_conn, &mut proxy_state.media, texture_resolution).await;
     s2c::defs::register_rules(luanti_conn);
 
     info!("Awaiting C2S ClientReady");
@@ -125,8 +127,8 @@ pub async fn client_handler(
             // recieve data over the LuantiConnection
             t = luanti_conn.recv() => {
                 // Check if the client disconnected
-                match t {
-                    Ok(_) => (),
+                let command = match t {
+                    Ok(command) => command,
                     Err(err) => {
                         let show_err = if let Some(err) = err.downcast_ref::<PeerError>() {
                             !matches!(err, PeerError::PeerSentDisconnect)
@@ -141,8 +143,7 @@ pub async fn client_handler(
                         // Exit the client handler on client disconnect
                         break;
                     }
-                }
-                let command = t.unwrap();
+                };
                 if !acknowledged_mapblock
                     && let ToServerCommand::GotBlocks(blocks) = &command
                     && !blocks.blocks.is_empty()
@@ -207,35 +208,70 @@ pub async fn client_handler(
                 }
             }
         }
-        if let Some(deadline) = hold {
-            anyhow::ensure!(
-                tokio::time::Instant::now() < deadline,
-                "Timed out waiting for destination terrain"
-            );
-            if let Some(position) = target.as_ref() {
-                let required = state::world::required_blocks(position.pos)
-                    .context("Minecraft position is outside Luanti's supported world")?;
-                if !proxy_state.light.delivery.ready(&required) {
-                    s2c::world::resend_destination(
-                        &required,
-                        luanti_conn,
-                        &mc_client,
-                        &mut proxy_state,
-                    )
-                    .await;
-                }
-                if proxy_state.light.delivery.ready(&required) {
-                    s2c::player::release_position(
-                        target.take().unwrap(),
-                        luanti_conn,
-                        &mut proxy_state.player,
-                    )?;
-                    hold = None;
-                    awaiting_position = false;
-                    debug!("Released player position after terrain acknowledgement");
-                }
+        if let Some(required) =
+            terrain_requirement(hold, target.as_ref(), tokio::time::Instant::now())?
+        {
+            if !proxy_state.light.delivery.ready(&required) {
+                s2c::world::resend_destination(
+                    &required,
+                    luanti_conn,
+                    &mc_client,
+                    &mut proxy_state,
+                )
+                .await;
+            }
+            if proxy_state.light.delivery.ready(&required)
+                && let Some(position) = target.take()
+            {
+                s2c::player::release_position(position, luanti_conn, &mut proxy_state.player)?;
+                hold = None;
+                awaiting_position = false;
+                debug!("Released player position after terrain acknowledgement");
             }
         }
     }
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+enum TerrainError {
+    #[error("Timed out waiting for destination terrain")]
+    Timeout,
+    #[error("Minecraft position is outside Luanti's supported world")]
+    OutOfRange,
+}
+
+fn terrain_requirement(
+    deadline: Option<tokio::time::Instant>,
+    target: Option<&luanti_protocol::commands::server_to_client::MovePlayerSpec>,
+    now: tokio::time::Instant,
+) -> Result<Option<Vec<glam::I16Vec3>>, TerrainError> {
+    let Some(deadline) = deadline else {
+        return Ok(None);
+    };
+    if now >= deadline {
+        return Err(TerrainError::Timeout);
+    }
+    target
+        .map(|position| state::world::required_blocks(position.pos).ok_or(TerrainError::OutOfRange))
+        .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terrain_hold_expires_even_without_a_position() {
+        let now = tokio::time::Instant::now();
+        assert!(matches!(
+            terrain_requirement(Some(now), None, now),
+            Err(TerrainError::Timeout)
+        ));
+        assert!(matches!(
+            terrain_requirement(Some(now + Duration::from_secs(1)), None, now),
+            Ok(None)
+        ));
+        assert!(matches!(terrain_requirement(None, None, now), Ok(None)));
+    }
 }

@@ -17,26 +17,6 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-// Helpers for our various stored data
-fn data_root() -> PathBuf {
-    dirs::data_local_dir().unwrap().join("bridgetest/")
-}
-fn texture_root() -> PathBuf {
-    if let Some(path) = std::env::var_os("PUMPKINBRIDGE_TEXTURES") {
-        return PathBuf::from(path);
-    }
-    data_root().join("textures/")
-}
-fn assets_root() -> PathBuf {
-    data_root().join("bridgetest_assets/")
-}
-fn asset_model_root() -> PathBuf {
-    assets_root().join("models/")
-}
-fn asset_texture_root() -> PathBuf {
-    assets_root().join("textures/")
-}
-
 // resolves ambiguity in mapping minecraft:thing to textures
 // important! only stores paths relative to the texture pack root (or the model root, for models).
 #[derive(Clone, Eq, PartialEq, Hash, Debug, Deserialize)]
@@ -50,23 +30,49 @@ const MAX_MEDIA_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub struct MediaCatalog(BTreeMap<String, (PathBuf, [u8; 20])>);
 
 impl MediaCatalog {
-    pub fn load() -> Self {
+    pub fn load() -> anyhow::Result<Self> {
+        use anyhow::Context;
+        let data = dirs::data_local_dir()
+            .context("Missing local media data directory")?
+            .join("bridgetest");
+        let assets = data.join("bridgetest_assets");
+        let pack = std::env::var_os("PUMPKINBRIDGE_TEXTURES").map(PathBuf::from);
+        if let Some(path) = &pack {
+            anyhow::ensure!(
+                path.is_dir(),
+                "Texture directory is unavailable: {}",
+                path.display()
+            );
+        }
         let mut catalog = Self::default();
         for (root, depth, models) in [
-            (asset_texture_root(), settings::TEXTURE_MAX_RECURSION, false),
-            (texture_root(), settings::TEXTURE_MAX_RECURSION, false),
-            (asset_model_root(), 2, true),
+            (
+                assets.join("textures"),
+                settings::TEXTURE_MAX_RECURSION,
+                false,
+            ),
+            (
+                pack.unwrap_or_else(|| data.join("textures")),
+                settings::TEXTURE_MAX_RECURSION,
+                false,
+            ),
+            (assets.join("models"), 2, true),
         ] {
-            for texture in get_texture_iterator_recursive(root, depth, models) {
-                let path = texture.get_absolute(models);
-                if let Ok(data) = read_media(&path) {
-                    catalog
-                        .0
-                        .insert(texture.to_luanti_safe(), (path, Sha1::digest(data).into()));
+            for path in media_files(&root, depth, models) {
+                let Some(relative) = path.strip_prefix(&root).ok().and_then(|p| p.to_str()) else {
+                    log::warn!("Skipping media with an unusable path: {}", path.display());
+                    continue;
+                };
+                let name = LuantiTexture::from_string(relative).to_luanti_safe();
+                match read_media(&path) {
+                    Ok(data) => {
+                        catalog.0.insert(name, (path, Sha1::digest(data).into()));
+                    }
+                    Err(error) => log::warn!("Skipping media {}: {error}", path.display()),
                 }
             }
         }
-        catalog
+        Ok(catalog)
     }
 
     pub fn announcement(&self) -> ToClientCommand {
@@ -134,18 +140,6 @@ impl LuantiTexture {
     pub fn get_relative(&self) -> &str {
         return &self.rel_path;
     }
-    // models always in bridgetest_assets
-    // textures can be either, prefer texture pack if available
-    pub fn get_absolute(&self, model_mode: bool) -> PathBuf {
-        if model_mode {
-            return asset_model_root().join(PathBuf::from(&self.rel_path));
-        }
-        let in_pack = texture_root().join(PathBuf::from(&self.rel_path));
-        if in_pack.exists() {
-            return in_pack;
-        }
-        return asset_texture_root().join(PathBuf::from(&self.rel_path));
-    }
     // ./block/thing.png -> block-thing.png
     // we need to keep the extension, luanti relies on that for file type
     pub fn to_luanti_safe(&self) -> String {
@@ -156,30 +150,10 @@ impl LuantiTexture {
             rel_path: String::from(rpath),
         }
     }
-    pub fn from_absolute(apath: PathBuf, model_mode: bool) -> LuantiTexture {
-        let relative_root = if model_mode {
-            asset_model_root()
-        } else if apath.starts_with(texture_root()) {
-            texture_root()
-        } else {
-            asset_texture_root()
-        };
-        let rel_path = apath
-            .strip_prefix(relative_root)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned();
-        LuantiTexture { rel_path }
-    }
 }
 
-pub fn get_texture_iterator_recursive(
-    path: PathBuf,
-    limit: u8,
-    model_mode: bool,
-) -> Vec<LuantiTexture> {
-    let mut ret: Vec<LuantiTexture> = Vec::new();
+fn media_files(path: &std::path::Path, limit: u8, model_mode: bool) -> Vec<PathBuf> {
+    let mut ret = Vec::new();
     if limit == 0 {
         return ret;
     };
@@ -191,11 +165,7 @@ pub fn get_texture_iterator_recursive(
             continue;
         };
         if file_type.is_dir() {
-            ret.extend(get_texture_iterator_recursive(
-                entry_u.path(),
-                limit - 1,
-                model_mode,
-            ));
+            ret.extend(media_files(&entry_u.path(), limit - 1, model_mode));
         };
         if !file_type.is_file() {
             continue;
@@ -206,7 +176,7 @@ pub fn get_texture_iterator_recursive(
         if model_mode && entry_u.path().extension() != Some(&OsStr::new("b3d")) {
             continue;
         }
-        ret.push(LuantiTexture::from_absolute(entry_u.path(), model_mode));
+        ret.push(entry_u.path());
     }
     return ret;
 }

@@ -8,7 +8,6 @@ use azalea::registry::builtin::{BlockKind, ItemKind};
 use azalea::registry::item::MaxStackSizeExt;
 use azalea::registry::item::components::{Food, MaxDamage};
 use azalea::registry::item::default_components::get_default_component;
-use config::Config;
 use log::*;
 use luanti_protocol::LuantiConnection;
 use luanti_protocol::commands::server_to_client;
@@ -62,9 +61,9 @@ pub enum FoodDisplay {
 pub async fn register_nodes(
     luanti_conn: &mut LuantiConnection,
     media_state: &mut MediaState,
-    settings: &Config,
+    texture_pack_res: u16,
 ) {
-    let _ = luanti_conn.send(get_node_def_command(settings, media_state).await);
+    let _ = luanti_conn.send(get_node_def_command(texture_pack_res, media_state).await);
 }
 
 // Send itemdefs
@@ -901,11 +900,9 @@ fn placeholder_collision(state: BlockState) -> (bool, types::NodeBox) {
 // gets resolved to its own shape in scripts/texture_maps.py, then deduplicated here.
 // the resulting table is stored on MediaState for utils::state_to_node to use
 pub async fn get_node_def_command(
-    settings: &Config,
+    texture_pack_res: u16,
     media_state: &mut MediaState,
 ) -> ToClientCommand {
-    let texture_pack_res: u16 = settings.get_int("media.texture_pack_res").unwrap() as u16;
-
     let mut content_features: Vec<(u16, ContentFeatures)> = Vec::new();
     // dedup key -> content id
     let mut signature_to_id: HashMap<String, u16> = HashMap::new();

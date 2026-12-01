@@ -34,6 +34,7 @@ async fn main() -> Result<()> {
 }
 
 async fn start_client_handler(settings: Config) -> Result<()> {
+    let texture_resolution = settings::texture_resolution(&settings)?;
     let upstream = parse_upstream(
         &settings
             .get_string("net.mc_server")
@@ -82,7 +83,7 @@ async fn start_client_handler(settings: Config) -> Result<()> {
                 let cancelled = tokio::select! {
                     _ = &mut shutdown => true,
                     result = translator::client_handler(
-                        &mut conn, settings.clone(), upstream.clone(), &mut upstream_session,
+                        &mut conn, settings.clone(), upstream.clone(), texture_resolution, &mut upstream_session,
                     ) => {
                         if let Err(error) = result { warn!("{error:#}"); }
                         false

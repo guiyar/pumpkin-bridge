@@ -8,7 +8,7 @@
 // default contents of config file
 pub const CONF_FALLBACK: &str ="\
 [net]
-# must be IPv4:PORT, domains are not supported (yet)
+# hostname or IP address, with optional port (default 25565)
 # can be overridden on command line (-s/--server)
 mc_server = \"127.0.0.1:25565\"
 # port the proxy will listen on
@@ -72,3 +72,34 @@ pub const HS_NAMES: [&str; 26] = [
 
 // How many layers deep we recurse into the assets when building the announcement
 pub const TEXTURE_MAX_RECURSION: u8 = 6;
+
+pub fn texture_resolution(settings: &config::Config) -> anyhow::Result<u16> {
+    use anyhow::Context;
+    let value = settings
+        .get_int("media.texture_pack_res")
+        .context("Reading media.texture_pack_res")?;
+    u16::try_from(value)
+        .ok()
+        .filter(|value| *value != 0)
+        .context("media.texture_pack_res must be in 1..=65535")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn validates_texture_resolution_before_narrowing() -> anyhow::Result<()> {
+        for (value, valid) in [
+            (-1, false),
+            (0, false),
+            (16, true),
+            (65535, true),
+            (65536, false),
+        ] {
+            let config = config::Config::builder()
+                .set_override("media.texture_pack_res", value)?
+                .build()?;
+            assert_eq!(super::texture_resolution(&config).is_ok(), valid);
+        }
+        Ok(())
+    }
+}
