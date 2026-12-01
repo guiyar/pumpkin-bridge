@@ -25,17 +25,6 @@ pub enum Dimensions {
     Custom, // assumes overworld height
 }
 
-impl Dimensions {
-    pub const fn get_y_bounds(self: Self) -> (i16, i16) {
-        match self {
-            Dimensions::Nether => (0, 255), // worldgen limit is 128, but players can go above that
-            Dimensions::End => (0, 255),
-            Dimensions::Overworld => (-64, 320),
-            Dimensions::Custom => (-64, 320),
-        }
-    }
-}
-
 // tracks whether we're between a ChunkBatchStart and its ChunkBatchFinished
 #[derive(Clone, Copy, Default)]
 pub struct ChunkBatchState {

@@ -407,7 +407,7 @@ pub fn get_colormap(texture: &LuantiTexture) -> Option<(u8, u8, u8)> {
 }
 
 pub fn get_block_at(mc_client: &mut Client, pos: &BlockPos) -> Option<BlockKind> {
-    let world_lock = mc_client.world().unwrap();
+    let world_lock = mc_client.world().ok()?;
     let world = world_lock.read();
     let state = world.get_block_state(*pos);
     if let Some(state_u) = state {
@@ -565,4 +565,30 @@ pub fn get_head_swivel(entity: EntityKind) -> Option<SwivelInfo> {
 
 pub fn get_body_phase(entity: EntityKind) -> f32 {
     entity_info(entity).body_phase
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn missing_world_is_an_unavailable_block() {
+        let mut world = bevy_ecs::world::World::new();
+        let entity = world.spawn_empty().id();
+        let mut client = Client::new(entity, std::sync::Arc::new(world.into()));
+        assert!(get_block_at(&mut client, &BlockPos::new(0, 0, 0)).is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn truncated_light_layer_leaves_section_untouched() {
+    let mask = BitSet {
+        data: Box::new([0b10]),
+    };
+    let empty = BitSet { data: Box::new([]) };
+    let (decoded, touched) =
+        decode_light_layers(&[vec![255; 2047].into_boxed_slice()], &mask, &empty, 1);
+    assert_eq!(touched, [false]);
+    assert_eq!(decoded[0], [0; 4096]);
 }

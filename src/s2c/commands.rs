@@ -38,6 +38,7 @@ pub async fn process(
                 s2c::world::send_level_chunk(
                     &chunk_packet,
                     luanti_conn,
+                    mc_client,
                     &mut proxy_state.player,
                     &mut proxy_state.light,
                     &proxy_state.media,

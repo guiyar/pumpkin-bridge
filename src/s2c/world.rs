@@ -222,12 +222,10 @@ struct SectionLight {
 }
 
 fn decode_section_light(
-    y_bounds: (i16, i16),
+    geometry: ChunkGeometry,
     light_data: &ClientboundLightUpdatePacketData,
 ) -> SectionLight {
-    let min_y = y_bounds.0 as i32;
-    let max_y = y_bounds.1 as i32 + 1; // exclusive
-    let num_sections = (((max_y - min_y) / 16) as usize).max(1);
+    let num_sections = (geometry.height / 16) as usize;
 
     let (sky, sky_touched) = utils::decode_light_layers(
         &light_data.sky_updates,
@@ -243,8 +241,7 @@ fn decode_section_light(
     );
 
     // all luanti light data is relative to the aligned origin (min_y floored to a multiple if 16)
-    let base_section = -((-min_y) / 16) * 16;
-    let base_chunk_y = (base_section / 16) as i16;
+    let base_chunk_y = geometry.base_section;
 
     SectionLight {
         sky,
@@ -252,6 +249,33 @@ fn decode_section_light(
         block,
         block_touched,
         base_chunk_y,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ChunkGeometry {
+    base_section: i16,
+    height: u32,
+}
+
+impl ChunkGeometry {
+    fn current(client: &Client) -> Option<Self> {
+        let world = client.world().ok()?;
+        let world = world.read();
+        Self::new(world.chunks.min_y(), world.chunks.height())
+    }
+
+    fn new(min_y: i32, height: u32) -> Option<Self> {
+        let end = min_y.checked_add(i32::try_from(height).ok()?)?;
+        if height == 0 || height % 16 != 0 || min_y % 16 != 0 {
+            return None;
+        }
+        state::world::checked_mapblock(0, min_y / 16, 0)?;
+        state::world::checked_mapblock(0, (end - 1).div_euclid(16), 0)?;
+        Some(Self {
+            base_section: i16::try_from(min_y / 16).ok()?,
+            height,
+        })
     }
 }
 
@@ -264,12 +288,15 @@ fn chunk_is_loaded(world: &azalea::world::World, chunk_x: i32, chunk_z: i32) -> 
 pub async fn send_level_chunk(
     packet_data: &ClientboundLevelChunkWithLight,
     luanti_conn: &mut LuantiConnection,
+    mc_client: &Client,
     player_state: &mut state::PlayerState,
     light_cache: &mut state::LightCache,
     media_state: &state::MediaState,
     particle_spawners: &mut state::ParticleSpawnerState,
 ) {
-    let y_bounds = player_state.current_dimension.get_y_bounds();
+    let Some(geometry) = ChunkGeometry::current(mc_client) else {
+        return;
+    };
     let is_nether = matches!(player_state.current_dimension, Dimensions::Nether);
     // Parse packet
     let ClientboundLevelChunkWithLight {
@@ -292,12 +319,11 @@ pub async fn send_level_chunk(
     let mut nodearr: [BlockState; 4096] = [BlockState::AIR; 4096];
     // for each y level (mc chunks go from top to bottom, while mt chunks are 16 nodes high)
     let mut chunk_data_cursor = Cursor::new(chunk_data.as_ref().as_ref());
-    let dimension_height: u16 = i16::abs_diff(y_bounds.0, y_bounds.1);
     let Ok(mc_chunk) = Chunk::read_with_dimension_height(
         Default::default(),
         &mut chunk_data_cursor,
-        dimension_height.into(),
-        y_bounds.0.into(),
+        geometry.height,
+        i32::from(geometry.base_section) * 16,
         chunk_heightmaps,
     ) else {
         warn!("Ignoring malformed Minecraft chunk ({chunk_x_pos}, {chunk_z_pos})");
@@ -319,7 +345,7 @@ pub async fn send_level_chunk(
     // Decode Minecraft light data into per-section day/block light levels.
     // Sky light goes in Luanti's day bank, block light in the night bank so that
     // darkness at night and in caves works via Luantis getLightBlend()
-    let section_light = decode_section_light(y_bounds, light_data);
+    let section_light = decode_section_light(geometry, light_data);
     let mut chunk_y_pos: i16 = section_light.base_chunk_y;
     let mut section_index = 0usize;
     for section in sections {
@@ -529,10 +555,12 @@ pub async fn light_update(
     if state::world::checked_mapblock(*chunk_x_pos, 0, *chunk_z_pos).is_none() {
         return;
     }
-    let y_bounds = player_state.current_dimension.get_y_bounds();
+    let Some(geometry) = ChunkGeometry::current(mc_client) else {
+        return;
+    };
     let is_nether = player_state.current_dimension == Dimensions::Nether;
 
-    let section_light = decode_section_light(y_bounds, light_data);
+    let section_light = decode_section_light(geometry, light_data);
     let num_sections = section_light.sky.len();
 
     // ignore/keep sections missing in both masks
@@ -662,5 +690,28 @@ pub async fn resend_destination(
             &mut proxy.particles,
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    #[test]
+    fn validates_geometry_with_an_exclusive_top_edge() {
+        for (min_y, height, base, sections) in [(0, 256, 0, 16), (-64, 384, -4, 24)] {
+            let Some(geometry) = ChunkGeometry::new(min_y, height) else {
+                panic!("valid dimension geometry");
+            };
+            assert_eq!(geometry.base_section, base);
+            assert_eq!(geometry.height / 16, sections);
+            assert_eq!(
+                i32::from(base) + sections as i32 - 1,
+                (min_y + height as i32 - 1) / 16
+            );
+        }
+        assert!(ChunkGeometry::new(0, 255).is_none());
+        assert!(ChunkGeometry::new(-63, 384).is_none());
+        assert!(ChunkGeometry::new(i32::MAX, 16).is_none());
     }
 }
