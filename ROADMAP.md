@@ -15,6 +15,8 @@
 - 2026-12-01. Passed the [stock-client traversal](COMPATIBILITY.md) on 777.
   See the [Azalea fork audit](docs/UPSTREAM.md#azalea-fork-audit)
   for the remaining swimming parity work.
+- 2026-12-01. Passed the protocol 777 [graphical session suite](COMPATIBILITY.md#session-correctness-on-protocol-777)
+  for cold terrain, sequential reconnects and gameplay cancellation.
 
 ## Milestones
 

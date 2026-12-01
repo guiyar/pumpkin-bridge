@@ -10,7 +10,7 @@
 - The default shell uses Nixpkgs Pumpkin and Luanti.
 - `baseline` provisions the historical pair for comparison with the 776-era BridgeTest.
 
-An incremental release build passed eight tests. With stock Luanti 5.18.0
+With stock Luanti 5.18.0
 and isolated Nixpkgs Pumpkin 26.3 on protocol 777, the graphical traversal
 reached ClientReady, acknowledged a MapBlock, completed round-trip chat,
 applied a teleport, crossed the `z=48` chunk boundary in survival mode, and
@@ -21,17 +21,36 @@ player crafting grid, observed a four-plank preview, and took the result.
 The downstream inventory showed four planks and one remaining log with an
 empty crafting grid. Pumpkin independently confirmed the four planks.
 Pumpkin then kicked the player, the downstream connection closed, and the
-bridge exited successfully.
+bridge returned to its listener.
 
 With stock Luanti 5.18.0 and isolated Pumpkin 26.2, the traversal test
 verified login and spawn, a MapBlock acknowledgement, round-trip chat,
 an absolute teleport, a grounded survival crossing of the `z=48` chunk
 boundary and a client-initiated disconnect.
 
-The fixture loads both route chunks in spectator mode before testing survival
-movement. Earlier runs observed falling through terrain when teleporting into
-chunks that had yet to arrive. Luanti substitutes dummy images for missing
-HUD and terrain textures. The bridge runs one session per process. The
+## Session correctness on protocol 777
+
+The incremental release build and 13 unit tests passed.
+
+Stock Luanti 5.18.0 under Xvfb passed the `sessions` fixture against isolated
+Nixpkgs Pumpkin 26.3. The bridge resolved `localhost`, waited for the
+destination MapBlocks to be acknowledged at spawn and after a remote
+survival teleport, and restored movement. Client position samples stayed
+on the platform and Pumpkin confirmed traversal. A separate session prepared
+the server-side platform. The player under test started with a fresh map
+and received the remote destination only after teleporting.
+
+The same listener accepted new sessions after both a client quit and a
+Pumpkin kick. SIGTERM during gameplay disconnected the last client, Pumpkin
+removed the player, and the test rebound the UDP port. The harness checked
+the bridge log for task panics and cleanup failures. Shutdown allows a short
+grace period for the pinned Luanti transport's detached peer task. Timing
+with an unresponsive peer and cancellation during login remain unverified.
+
+The older traversal fixture preloads its route in spectator mode. Its results
+cover chat and a survival chunk crossing.
+
+Luanti substitutes dummy images for missing HUD and terrain textures. The
 protocol 777 Azalea pin lacks the old fork's experimental swimming physics.
 Placeholder blocks use the registry's base collision shapes. Some shapes vary
 with position or entity context in Minecraft, which the placeholder cannot

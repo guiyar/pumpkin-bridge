@@ -17,6 +17,7 @@ nix run . -- --server 127.0.0.1:25565 --port 30000
 ```
 
 The CLI uses BridgeTest's `--server`, `--port` and `--local-only` options.
+`--server` accepts a hostname or an IP address and defaults to port 25565.
 An optional `--config` points to a TOML file. The bridge listens on loopback
 by default. For local offline play, connect Luanti as a valid Minecraft
 username. Use the Microsoft account flow for an upstream requiring online mode.
@@ -34,6 +35,7 @@ nix develop --command python3 scripts/local-test.py manual --bridge ./target/rel
 nix develop --command python3 scripts/local-test.py smoke --bridge ./target/release/bridgetest
 nix develop --command xvfb-run -a python3 scripts/local-test.py traversal --bridge ./target/release/bridgetest
 nix develop --command python3 scripts/local-test.py inventory --bridge ./target/release/bridgetest
+nix develop --command xvfb-run -a python3 scripts/local-test.py sessions --bridge ./target/release/bridgetest
 ```
 
 The harness starts an offline-mode Pumpkin instance on loopback with a fixed
