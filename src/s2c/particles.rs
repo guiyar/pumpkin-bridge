@@ -190,7 +190,7 @@ pub async fn level_particles(packet_data: &ClientboundLevelParticles, conn: &mut
         ToClientCommand::SpawnParticle(Box::new(server_to_client::SpawnParticleCommand {
             parameters: particle_params,
         }));
-    conn.send(particle_command).unwrap();
+    let _ = conn.send(particle_command);
 }
 
 const LEVEL_EVENT_BLOCK_BREAK: u32 = 2001;
@@ -294,7 +294,7 @@ async fn block_break_particles(
         ToClientCommand::SpawnParticleBatch(Box::new(server_to_client::SpawnParticleBatchSpec {
             particles,
         }));
-    conn.send(batch_command).unwrap();
+    let _ = conn.send(batch_command);
 }
 
 // per-block particle spawners
@@ -566,10 +566,9 @@ pub async fn sync_block_spawner(
 
     if let Some((_, ids)) = particle_spawners.remove(&pos) {
         for id in ids {
-            conn.send(ToClientCommand::DeleteParticlespawner(Box::new(
+            let _ = conn.send(ToClientCommand::DeleteParticlespawner(Box::new(
                 server_to_client::DeleteParticlespawnerSpec { server_id: id },
-            )))
-            .unwrap();
+            )));
         }
     }
 
@@ -584,8 +583,7 @@ pub async fn sync_block_spawner(
     };
     for (emission, id) in def.emissions.iter().zip(ids) {
         let command = build_spawner(emission, center, id);
-        conn.send(ToClientCommand::AddParticlespawner(Box::new(command)))
-            .unwrap();
+        let _ = conn.send(ToClientCommand::AddParticlespawner(Box::new(command)));
     }
 }
 

@@ -75,8 +75,8 @@ pub async fn inventory_action(
 // see https://minecraft.wiki/w/Java_Edition_protocol/Packets?section=96#Set_Container_Content for full indexing of the player inv
 fn to_inv_index(mt_index: u16, mt_list: &str) -> Option<u16> {
     match mt_list {
-        "armor" => Some(mt_index + 5),
-        "craft" => Some(mt_index + 1),
+        "armor" if mt_index < 4 => Some(mt_index + 5),
+        "craft" if mt_index < 4 => Some(mt_index + 1),
         "craftpreview" => Some(0),
         "offhand" => Some(45),
         "main" => match mt_index {
@@ -98,7 +98,7 @@ fn shift_to_menu(list: &str, index: u16, offset: u16) -> Option<u16> {
     let raw = to_inv_index(index, list)?;
     if list == "main" {
         // -9 shift to main-only, since we have armor etc in separate lists for luanti
-        Some((raw - 9) + offset)
+        (raw - 9).checked_add(offset)
     } else {
         // craft/craftpreview/armor/offhand only ever appear in Menu::Player, not container formspecs
         // Menu::Player layout matches indexing in to_inv_index
@@ -129,8 +129,17 @@ pub fn drop_item(
         error!("Client does not have an inventory component!");
         return;
     };
-    let offset = menu.player_slots_range().min().unwrap() as u16;
-    let Some(slot_index) = shift_to_menu(from_list.as_str(), from_i as u16, offset) else {
+    let Some(offset) = menu
+        .player_slots_range()
+        .min()
+        .and_then(|slot| u16::try_from(slot).ok())
+    else {
+        return;
+    };
+    let Ok(from_i) = u16::try_from(from_i) else {
+        return;
+    };
+    let Some(slot_index) = shift_to_menu(from_list.as_str(), from_i, offset) else {
         warn!(
             "Client sent InventoryAction::Drop from unknown list \"{}\"@{}, ignoring.",
             from_list, from_i
@@ -218,15 +227,24 @@ pub async fn move_item(
         return;
     };
     // translate luanti->minecraft indices
-    let offset = menu.player_slots_range().min().unwrap() as u16;
-    let Some(index_from) = shift_to_menu(from_list.as_str(), from_i as u16, offset) else {
+    let Some(offset) = menu
+        .player_slots_range()
+        .min()
+        .and_then(|slot| u16::try_from(slot).ok())
+    else {
+        return;
+    };
+    let (Ok(from_i), Ok(to_i)) = (u16::try_from(from_i), u16::try_from(to_i)) else {
+        return;
+    };
+    let Some(index_from) = shift_to_menu(from_list.as_str(), from_i, offset) else {
         warn!(
             "Client sent InventoryAction::Move from unknown list \"{}\"@{}, ignoring.",
             from_list, from_i
         );
         return;
     };
-    let Some(index_to) = shift_to_menu(to_list.as_str(), to_i as u16, offset) else {
+    let Some(index_to) = shift_to_menu(to_list.as_str(), to_i, offset) else {
         warn!(
             "Client sent InventoryAction::Move to unknown list \"{}\"@{}, ignoring.",
             to_list, to_i
@@ -294,4 +312,17 @@ pub async fn craft_item(
         handle.click(ClickOperation::QuickMove(QuickMoveClick::Left { slot: 0 }));
     }
     s2c::inventory::refresh_inv(mc_client, luanti_conn, inventory_state, container, true).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shift_to_menu;
+
+    #[test]
+    fn rejects_out_of_range_inventory_slots() {
+        assert_eq!(shift_to_menu("craft", 3, 9), Some(4));
+        assert_eq!(shift_to_menu("craft", u16::MAX, 9), None);
+        assert_eq!(shift_to_menu("armor", 4, 9), None);
+        assert_eq!(shift_to_menu("main", 0, u16::MAX), None);
+    }
 }

@@ -61,7 +61,7 @@ pub async fn update_inventory(
             inventory: luanti_protocol::types::Inventory { entries },
             skip_wield_anim: false,
         }));
-    conn.send(update_inventory_packet).unwrap();
+    let _ = conn.send(update_inventory_packet);
 }
 
 fn with_inventory(mc_client: &Client, f: impl FnOnce(&mut InventoryComponent)) {

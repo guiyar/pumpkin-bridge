@@ -109,15 +109,14 @@ pub fn mirror_yaw(yaw: f32) -> f32 {
     -yaw
 }
 
-pub fn allocate_id(serverside_id: u32, entity_state: &mut state::EntityState) -> u16 {
+pub fn allocate_id(serverside_id: u32, entity_state: &mut state::EntityState) -> Option<u16> {
     // pick smallest range
     let i_smallest_range = entity_state
         .c_alloc_id_ranges
         .iter()
         .enumerate()
         .min_by_key(|&(_, &(start, end))| end - start)
-        .map(|(index, _)| index)
-        .expect("Client exhausted all available entity IDs!");
+        .map(|(index, _)| index)?;
     // pick new ID
     let clientside_id: u16 = entity_state.c_alloc_id_ranges[i_smallest_range].0;
     // resize range
@@ -132,7 +131,7 @@ pub fn allocate_id(serverside_id: u32, entity_state: &mut state::EntityState) ->
     entity_state
         .entity_id_map
         .insert(serverside_id.into(), clientside_id);
-    return clientside_id;
+    Some(clientside_id)
 }
 
 pub fn free_id(serverside_id: u32, entity_state: &mut state::EntityState) {

@@ -38,7 +38,7 @@ fn send_formspec(conn: &mut LuantiConnection, form_spec: String) {
             form_spec,
             form_name: String::from(CONTAINER_FORM_NAME),
         }));
-    conn.send(formspec_command).unwrap();
+    let _ = conn.send(formspec_command);
 }
 
 // guards against racing container packets

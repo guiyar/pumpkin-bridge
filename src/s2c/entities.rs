@@ -189,7 +189,10 @@ pub async fn add_entity(
             } = packet_data;
             is_player = false;
             name = format!("UUID-{}", uuid);
-            c_id = utils::allocate_id(serverside_id.0 as u32, entity_state);
+            let Some(id) = utils::allocate_id(serverside_id.0 as u32, entity_state) else {
+                return;
+            };
+            c_id = id;
 
             // mirror_pos/align_pos operate on raw block-unit coordinates, so
             // they're applied before the *10 wire scale.
@@ -300,7 +303,7 @@ pub async fn add_entity(
             added_objects: vec![added_object],
         },
     ));
-    conn.send(clientbound_addentity).unwrap();
+    let _ = conn.send(clientbound_addentity);
 }
 
 pub async fn remove_entity(
@@ -325,7 +328,7 @@ pub async fn remove_entity(
                 added_objects: vec![],
             },
         ));
-        conn.send(clientbound_removeentity).unwrap();
+        let _ = conn.send(clientbound_removeentity);
     } else {
         info!("Got S2C RemoveEntity without entity IDs to remove");
     }
@@ -442,7 +445,7 @@ pub async fn damage_flash(
             objects: vec![sethealth_punch(95), sethealth_punch(100)],
         },
     ));
-    conn.send(clientbound_punched).unwrap();
+    let _ = conn.send(clientbound_punched);
 }
 
 pub async fn entity_event(
@@ -458,10 +461,12 @@ pub async fn entity_event(
         warn!("Got S2C EntityEvent for unknown ID, skipping!");
         return;
     };
-    let entity_kind = mc_client
-        .get_entity_component::<azalea::entity::EntityKindComponent>(entity.id())
-        .unwrap()
-        .0;
+    let Some(kind) =
+        mc_client.get_entity_component::<azalea::entity::EntityKindComponent>(entity.id())
+    else {
+        return;
+    };
+    let entity_kind = kind.0;
 
     let bad_id_for_entity = format!(
         "Got entity event for entity ID {} referring to a entity of type {}, this event isn't implemented for that entity.",
@@ -541,7 +546,10 @@ pub async fn update_mob_effect(
         data,
     } = packet_data;
     // if player is affected, we may need to update the formspecs
-    if (*entity_id == *mc_client.component::<MinecraftEntityId>().unwrap()) {
+    if mc_client
+        .component::<MinecraftEntityId>()
+        .is_ok_and(|id| *id == *entity_id)
+    {
         let health: u32 = player_state.mt_last_known_health.into();
         match mob_effect {
             MobEffect::Wither => {
@@ -554,17 +562,17 @@ pub async fn update_mob_effect(
                 s2c::player::edit_healthbar(s2c::defs::HeartDisplay::Absorb, health, conn).await
             }
             MobEffect::Hunger => {
-                s2c::player::edit_foodbar(
-                    s2c::defs::FoodDisplay::Hunger,
-                    mc_client.hunger().unwrap().food,
-                    conn,
-                )
-                .await
+                let Ok(hunger) = mc_client.hunger() else {
+                    return;
+                };
+                s2c::player::edit_foodbar(s2c::defs::FoodDisplay::Hunger, hunger.food, conn).await
             }
             _ => (),
         }
-        let duration_ms = Duration::from_millis((data.duration * 50).try_into().unwrap());
-        let expires_at = Instant::now().checked_add(duration_ms).unwrap();
+        let duration_ms = Duration::from_millis(u64::try_from(data.duration).unwrap_or(0) * 50);
+        let Some(expires_at) = Instant::now().checked_add(duration_ms) else {
+            return;
+        };
         player_state
             .client_effects
             .push((*mob_effect, expires_at, data.clone()));
@@ -583,19 +591,20 @@ pub async fn remove_mob_effect(
     mc_client: &Client,
 ) {
     let ClientboundRemoveMobEffect { entity_id, effect } = packet_data;
-    if (*entity_id == *mc_client.component::<MinecraftEntityId>().unwrap()) {
+    if mc_client
+        .component::<MinecraftEntityId>()
+        .is_ok_and(|id| *id == *entity_id)
+    {
         match effect {
             MobEffect::Wither | MobEffect::Poison | MobEffect::Absorption => {
                 let health: u32 = player_state.mt_last_known_health.into();
                 s2c::player::edit_healthbar(s2c::defs::HeartDisplay::Normal, health, conn).await
             }
             MobEffect::Hunger => {
-                s2c::player::edit_foodbar(
-                    s2c::defs::FoodDisplay::Normal,
-                    mc_client.hunger().unwrap().food,
-                    conn,
-                )
-                .await
+                let Ok(hunger) = mc_client.hunger() else {
+                    return;
+                };
+                s2c::player::edit_foodbar(s2c::defs::FoodDisplay::Normal, hunger.food, conn).await
             }
             _ => (),
         }

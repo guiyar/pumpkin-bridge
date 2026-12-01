@@ -126,10 +126,14 @@ fn entity_in_crosshair(candidate: (&Position, &Physics), line: (Vec3, Vec3)) -> 
 }
 
 pub fn attack_crosshair(mc_client: &mut Client) {
-    let line_origin = mc_client.eye_position().unwrap();
+    let Ok(line_origin) = mc_client.eye_position() else {
+        return;
+    };
 
     // convert view direction to radians
-    let look_direction = mc_client.direction().unwrap();
+    let Ok(look_direction) = mc_client.direction() else {
+        return;
+    };
     let yaw = utils::normalize_angle(look_direction.y_rot()) * (PI / 180.0);
     let pitch = utils::normalize_angle(look_direction.x_rot()) * (PI / 180.0);
 

@@ -25,7 +25,7 @@ pub async fn send_message(conn: &mut LuantiConnection, message: ChatPacket) {
             message: text,
             timestamp: chrono::Utc::now().timestamp().try_into().unwrap_or(0),
         }));
-    conn.send(chat_packet).unwrap();
+    let _ = conn.send(chat_packet);
 }
 
 fn chat_text(message: &ChatPacket) -> String {
