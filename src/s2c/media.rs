@@ -25,8 +25,11 @@ pub struct LuantiTexture {
 
 const MAX_MEDIA_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+struct MediaName(String);
+
 #[derive(Default)]
-pub struct MediaCatalog(BTreeMap<String, (PathBuf, [u8; 20])>);
+pub struct MediaCatalog(BTreeMap<MediaName, (PathBuf, [u8; 20])>);
 
 impl MediaCatalog {
     pub fn load() -> anyhow::Result<Self> {
@@ -65,7 +68,9 @@ impl MediaCatalog {
                 let name = LuantiTexture::from_string(relative).to_luanti_safe();
                 match read_media(&path) {
                     Ok(data) => {
-                        catalog.0.insert(name, (path, Sha1::digest(data).into()));
+                        catalog
+                            .0
+                            .insert(MediaName(name), (path, Sha1::digest(data).into()));
                     }
                     Err(error) => log::warn!("Skipping media {}: {error}", path.display()),
                 }
@@ -79,7 +84,7 @@ impl MediaCatalog {
             .0
             .iter()
             .map(|(name, (_, sha1))| MediaAnnouncement {
-                name: name.clone(),
+                name: name.0.clone(),
                 sha1: *sha1,
             })
             .collect();
@@ -100,7 +105,11 @@ impl MediaCatalog {
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
-            .filter_map(|name| self.0.get(&name).map(|(path, _)| (name, path)))
+            .filter_map(|name| {
+                self.0
+                    .get(&MediaName(name.clone()))
+                    .map(|(path, _)| (MediaName(name), path))
+            })
             .collect();
         let num_bunches = u16::try_from(files.len().max(1)).unwrap_or(u16::MAX);
         (0..num_bunches).map(move |index| {
@@ -109,7 +118,7 @@ impl MediaCatalog {
                 && let Ok(data) = read_media(path)
             {
                 file_data.push(MediaFileData {
-                    name: name.clone(),
+                    name: name.0.clone(),
                     data,
                 });
             }
