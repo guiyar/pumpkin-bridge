@@ -37,3 +37,11 @@ clap = "^4.6.6"
 [build-dependencies]
 azalea-registry = { git = "https://github.com/azalea-rs/azalea", rev = "d3f0ed613c07c9dcf6046271a6b721553ac39034" }
 serde_json = "^1.0.151"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+cognitive_complexity = "warn"
+too_many_lines = "warn"

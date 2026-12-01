@@ -21,3 +21,10 @@
   Keep the authoritative world and gameplay state on Pumpkin.
 - Distinguish source compatibility, build results, protocol smoke tests and
   graphical gameplay verification when recording results in ROADMAP.md.
+
+- Format Rust with the pinned rustfmt and check it with
+  `cargo fmt --all -- --check` in the Nix shell. Clippy correctness findings
+  fail the check. Complexity and function length guide review.
+- Add a deterministic regression test for reproducible correctness fixes.
+  Cover changed trust boundaries and state transitions without a global
+  line-coverage quota. Keep unit tests independent of networking and displays.

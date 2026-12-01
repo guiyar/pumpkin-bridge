@@ -187,7 +187,17 @@
         program = "${bridge}/bin/pumpkinbridge";
         meta.description = "Run PumpkinBridge";
       };
-      checks.${system} = { inherit bridge textures; };
+      checks.${system} = {
+        inherit bridge textures;
+        rustfmt = craneLib.cargoFmt { inherit src; };
+        clippy = craneLib.cargoClippy (
+          commonArgs
+          // {
+            cargoArtifacts = dependencyArtifacts;
+            cargoClippyExtraArgs = "--workspace --all-targets";
+          }
+        );
+      };
       formatter.${system} = pkgs.nixfmt;
     };
 }
