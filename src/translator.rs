@@ -45,7 +45,8 @@ pub async fn client_handler(
     .await
     .context("Session setup timed out")?
     .context("Session setup failed")?;
-    let (mut mc_conn, mut upstream_failure) = relay_events(mc_conn);
+    let trace_resources = std::env::var_os("PUMPKINBRIDGE_RUNTIME_TRACE").is_some();
+    let (mut mc_conn, mut upstream_failure) = relay_events(mc_conn, trace_resources);
     for recipes in &early_recipes {
         s2c::containers::update_recipes(recipes, &mut proxy_state.inventory);
     }
@@ -123,8 +124,8 @@ pub async fn client_handler(
      */
     let mut stream = IntervalStream::new(tokio::time::interval(Duration::from_millis(50)));
     let mut acknowledged_mapblock = false;
-    let mut resource_sample =
-        std::env::var_os("PUMPKINBRIDGE_RUNTIME_TRACE").map(|_| std::time::Instant::now());
+    let mut resource_sample = trace_resources.then(std::time::Instant::now);
+    let mut timings = ResourceTimings::default();
     let mut hold = Some(tokio::time::Instant::now() + Duration::from_secs(30));
     let mut target = None;
     let mut awaiting_position = true;
@@ -185,13 +186,22 @@ pub async fn client_handler(
                         if hold.is_some() => continue,
                     _ => {}
                 }
+                let started = (trace_resources && matches!(command,
+                    ToServerCommand::Playerpos(_) | ToServerCommand::TSChatMessage(_)
+                )).then(std::time::Instant::now);
                 c2s::process(command, luanti_conn, &mut mc_client, &mut proxy_state).await;
+                if let Some(started) = started {
+                    timings.control.record(started.elapsed());
+                }
             },
             t = mc_conn.recv(), if !terrain_pending => {
-                let Some(event) = t else {
+                let Some((event, queued_at)) = t else {
                     info!("Minecraft connection closed");
                     break;
                 };
+                if let Some(queued_at) = queued_at {
+                    timings.queue.record(queued_at.elapsed());
+                }
                 if matches!(event, azalea::events::Event::Disconnect(_)) {
                     info!("Minecraft disconnected");
                     break;
@@ -250,10 +260,14 @@ pub async fn client_handler(
                 s2c::process(event, luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
             _ = tokio::task::yield_now(), if terrain_pending && window_open => {
+                let started = trace_resources.then(std::time::Instant::now);
                 if let Some(work) = pending_terrain.as_mut()
                     && work.send_next(luanti_conn, &mc_client, &mut proxy_state).await
                 {
                     pending_terrain = None;
+                }
+                if let Some(started) = started {
+                    timings.terrain.record(started.elapsed());
                 }
             },
             _ = tokio::time::sleep_until(last_ack_progress + Duration::from_secs(15)), if terrain_pending && !window_open => {
@@ -265,6 +279,8 @@ pub async fn client_handler(
                 {
                     let (sections, payload_bytes) = proxy_state.light.usage();
                     info!("Resource sample: queue={} light_sections={sections} light_bytes={payload_bytes}", mc_conn.len());
+                    info!("Timing sample (ns): control={:?} relay_wait={:?} terrain_turn={:?}",
+                        timings.control.bins, timings.queue.bins, timings.terrain.bins);
                     *last = std::time::Instant::now();
                 }
                 if hold.is_none() {
@@ -343,6 +359,40 @@ impl PendingTerrain {
     }
 }
 
+// Upper bounds in nanoseconds. The final bin holds all larger samples.
+const TIMING_BOUNDS: [u128; 11] = [
+    10_000,
+    25_000,
+    50_000,
+    100_000,
+    250_000,
+    500_000,
+    1_000_000,
+    2_000_000,
+    5_000_000,
+    20_000_000,
+    100_000_000,
+];
+
+#[derive(Default)]
+struct TimingHistogram {
+    bins: [u64; TIMING_BOUNDS.len() + 1],
+}
+
+impl TimingHistogram {
+    fn record(&mut self, elapsed: Duration) {
+        let index = TIMING_BOUNDS.partition_point(|&bound| elapsed.as_nanos() > bound);
+        self.bins[index] += 1;
+    }
+}
+
+#[derive(Default)]
+struct ResourceTimings {
+    control: TimingHistogram,
+    queue: TimingHistogram,
+    terrain: TimingHistogram,
+}
+
 const MAX_UPSTREAM_EVENTS: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
@@ -355,10 +405,13 @@ enum UpstreamRelayError {
     Closed,
 }
 
+type RelayedEvent = (azalea::Event, Option<std::time::Instant>);
+
 fn relay_events(
     mut upstream: tokio::sync::mpsc::UnboundedReceiver<azalea::Event>,
+    trace_resources: bool,
 ) -> (
-    tokio::sync::mpsc::Receiver<azalea::Event>,
+    tokio::sync::mpsc::Receiver<RelayedEvent>,
     tokio::sync::oneshot::Receiver<UpstreamRelayError>,
 ) {
     let (sender, receiver) = tokio::sync::mpsc::channel(MAX_UPSTREAM_EVENTS);
@@ -377,7 +430,9 @@ fn relay_events(
             if matches!(event, azalea::Event::Tick) {
                 continue;
             }
-            if let Err(error) = sender.try_send(event) {
+            if let Err(error) =
+                sender.try_send((event, trace_resources.then(std::time::Instant::now)))
+            {
                 if matches!(error, tokio::sync::mpsc::error::TrySendError::Full(_)) {
                     let _ = failure.send(UpstreamRelayError::Overloaded(MAX_UPSTREAM_EVENTS));
                 }
@@ -434,7 +489,7 @@ mod tests {
             for _ in 0..=MAX_UPSTREAM_EVENTS {
                 sender.send(azalea::Event::Tick).unwrap();
             }
-            let (mut events, failure) = relay_events(receiver);
+            let (mut events, failure) = relay_events(receiver, false);
             assert!(matches!(failure.await.unwrap(), UpstreamRelayError::Overloaded(depth) if depth == MAX_UPSTREAM_EVENTS + 1));
             assert!(events.recv().await.is_none());
         }).await;

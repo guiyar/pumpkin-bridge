@@ -4,6 +4,7 @@ import csv
 import json
 import math
 import os
+import re
 from pathlib import Path
 from statistics import median
 
@@ -11,6 +12,43 @@ from statistics import median
 def read_csv(path):
     with path.open() as stream:
         return list(csv.DictReader(stream))
+
+
+# Bounds used by the bridge's cumulative timing histogram.
+TIMING_BOUNDS_NS = (10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
+                    1_000_000, 2_000_000, 5_000_000, 20_000_000, 100_000_000)
+
+
+def summarize_log_metrics(bridge, client):
+    histograms = {}
+    gauges = {}
+    chats = {}
+    for line in bridge.splitlines():
+        if "Timing sample (ns):" in line:
+            for metric, array in re.findall(r"(\w+)=(\[[0-9, ]+\])", line):
+                histograms[metric] = json.loads(array)
+        elif "Resource sample:" in line:
+            for metric, value in re.findall(r"(\w+)=(\d+)", line):
+                gauges[metric] = max(gauges.get(metric, 0), int(value))
+    for metric, bins in histograms.items():
+        total = sum(bins)
+        if total == 0:
+            continue
+        rank = math.ceil(total * 0.95)
+        for index, n in enumerate(bins):
+            rank -= n
+            if rank <= 0:
+                bound = (f"<={TIMING_BOUNDS_NS[index]}" if index < len(TIMING_BOUNDS_NS)
+                         else f">{TIMING_BOUNDS_NS[-1]}")
+                print(f"{metric}: n={total} p95_ns{bound}")
+                break
+    for metric, peak in gauges.items():
+        print(f"sampled {metric}: peak={peak}")
+    for phase, value in re.findall(r"^BENCH chat_rtt (\w+) (\d+)$", client, re.MULTILINE):
+        chats.setdefault(phase, []).append(int(value))
+    for phase, values in chats.items():
+        values.sort()
+        print(f"chat_rtt {phase}: n={len(values)} p95_ns={values[math.ceil(len(values) * 0.95) - 1]}")
 
 
 def summarize(directory):
@@ -22,9 +60,7 @@ def summarize(directory):
         "incomplete_run": True, "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK"),
     })
     print(directory)
-    if not runtime:
-        print("No bridge trace was produced. Only process samples are available.")
-    for phase in ("idle", "connected", "traversal"):
+    for phase in ("idle", "connected", "traversal", "post_disconnect"):
         rows = [row for row in process if row["phase"] == phase]
         if len(rows) < 2:
             continue
@@ -52,8 +88,12 @@ def summarize(directory):
             if column == "aux":
                 print(f"lighting peak payload bytes: {peak * 8192}")
     print(f"last live RSS bytes: {process[-1]['rss_bytes']}")
-    for line in (directory / "runtime.log").read_text().splitlines():
-        if line.startswith("BENCH "):
+    client_log = (directory / "runtime.log").read_text()
+    bridge_log = directory / "bridge.log"
+    if bridge_log.is_file():
+        summarize_log_metrics(bridge_log.read_text(errors="replace"), client_log)
+    for line in client_log.splitlines():
+        if line.startswith("BENCH ") and not line.startswith("BENCH chat_rtt "):
             print(line)
     print(json.dumps(outcome, sort_keys=True))
 

@@ -248,6 +248,7 @@ async fn runtime_benchmark() {
     let mut chat = tokio::time::interval(Duration::from_secs(5));
     chat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut chat_count = 0;
+    let mut outstanding_chat = HashMap::new();
     for (phase, duration) in [("connected", 60), ("traversal", 300)] {
         if phase == "traversal" {
             println!("BENCH traversal");
@@ -266,6 +267,7 @@ async fn runtime_benchmark() {
                 }))).unwrap(),
                 _ = chat.tick() => {
                     chat_count += 1;
+                    outstanding_chat.insert(chat_count, std::time::Instant::now());
                     client.send(ToServerCommand::TSChatMessage(Box::new(TSChatMessageSpec {
                         message: format!("runtime-benchmark-{chat_count}"),
                     }))).unwrap();
@@ -277,6 +279,15 @@ async fn runtime_benchmark() {
                         client.send(ToServerCommand::GotBlocks(Box::new(GotBlocksSpec {
                             blocks: vec![packet.pos],
                         }))).unwrap();
+                    }
+                    ToClientCommand::TCChatMessage(packet) => {
+                        if let Some(sequence) = packet.message.split_whitespace().last()
+                            .and_then(|word| word.strip_prefix("runtime-benchmark-"))
+                            .and_then(|number| number.parse::<usize>().ok())
+                            && let Some(sent) = outstanding_chat.remove(&sequence)
+                        {
+                            println!("BENCH chat_rtt {phase} {}", sent.elapsed().as_nanos());
+                        }
                     }
                     _ => {}
                 }
