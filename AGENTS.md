@@ -13,6 +13,10 @@
 - Prefer Nixpkgs packages and their binary substitutes. Scope compatibility
   overrides to the shells that need them. Run heavy Cargo, Nix and baseline
   builds sequentially and reuse existing build outputs.
+- For potentially long-running commands, including builds and tests, avoid
+  polling or continuously monitoring output; capture output and use completion
+  notifications with the exit status, inspecting only relevant logs or
+  diagnostics when needed.
 - Run integration tests against a project-managed, loopback Pumpkin instance.
   Keep the authoritative world and gameplay state on Pumpkin.
 - Distinguish source compatibility, build results, protocol smoke tests and
