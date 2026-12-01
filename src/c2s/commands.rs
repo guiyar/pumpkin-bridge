@@ -29,7 +29,7 @@ pub async fn process(
         ToServerCommand::Playerpos(specbox) => {
             c2s::player::playerpos(mc_client, specbox, &mut proxy_state.player).await
         }
-        ToServerCommand::TSChatMessage(specbox) => c2s::chat::send_message(mc_client, specbox),
+        ToServerCommand::TSChatMessage(specbox) => c2s::chat::send_message(mc_client, *specbox),
         ToServerCommand::Interact(specbox) => {
             c2s::player::interact(
                 mc_client,
@@ -39,7 +39,7 @@ pub async fn process(
             )
             .await
         }
-        ToServerCommand::PlayerItem(specbox) => c2s::inventory::set_mainhand(mc_client, specbox),
+        ToServerCommand::PlayerItem(specbox) => c2s::inventory::set_mainhand(mc_client, *specbox),
         ToServerCommand::InventoryAction(specbox) => {
             c2s::inventory::inventory_action(
                 mc_client,
@@ -52,7 +52,7 @@ pub async fn process(
         }
         ToServerCommand::InventoryFields(specbox) => c2s::containers::handle_form_fields(
             mc_client,
-            specbox,
+            *specbox,
             &mut proxy_state.inventory,
             &mut proxy_state.container,
         ),

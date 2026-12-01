@@ -12,14 +12,14 @@ use crate::state;
 // luanti sends this whenever any formspec is submitted or closed
 pub fn handle_form_fields(
     mc_client: &mut Client,
-    specbox: Box<InventoryFieldsSpec>,
+    spec: InventoryFieldsSpec,
     inventory_state: &mut state::InventoryState,
     container: &mut Option<state::ContainerState>,
 ) {
     let InventoryFieldsSpec {
         client_formspec_name,
         fields,
-    } = *specbox;
+    } = spec;
     // inventory handled differently
     // so no form that isnt our own container form has any reason to be handled
     if client_formspec_name != s2c::containers::CONTAINER_FORM_NAME {
@@ -34,7 +34,7 @@ pub fn handle_form_fields(
             && let Ok(index) = index.parse::<u32>()
         {
             debug!("Client selected trade offer {}", index);
-            let _ = mc_client.write_packet(ServerboundSelectTrade { item: index });
+            mc_client.write_packet(ServerboundSelectTrade { item: index });
         } else if let Some(index) = name
             .strip_prefix("enchant_")
             .or_else(|| name.strip_prefix("stonecut_"))
@@ -43,7 +43,7 @@ pub fn handle_form_fields(
             && let Some(open) = container.as_ref()
         {
             debug!("Client clicked container button {}", button_id);
-            let _ = mc_client.write_packet(ServerboundContainerButtonClick {
+            mc_client.write_packet(ServerboundContainerButtonClick {
                 container_id: open.id,
                 button_id,
             });
@@ -52,7 +52,7 @@ pub fn handle_form_fields(
             && let Some((_, effect)) = s2c::containers::BEACON_EFFECTS.get(index)
         {
             debug!("Client selected beacon effect {:?}", effect);
-            let _ = mc_client.write_packet(ServerboundSetBeacon {
+            mc_client.write_packet(ServerboundSetBeacon {
                 primary: Some(*effect as u32),
                 secondary: None,
             });

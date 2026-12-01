@@ -40,13 +40,11 @@ pub async fn update_inventory(
                 item::ItemStack::Empty => field_items.push(ItemStackUpdate::Empty),
             }
         }
-        entries.push(InventoryEntry::Update {
-            0: InventoryList {
-                name: String::from(field.0),
-                width: 0, // idk what this does
-                items: field_items,
-            },
-        });
+        entries.push(InventoryEntry::Update(InventoryList {
+            name: field.0,
+            width: 0, // idk what this does
+            items: field_items,
+        }));
     }
     // send keep to unchanged fields (not doing that deletes the associated UI element)
     let unchanged_fields: Vec<&str> = s2c::defs::ALL_INV_FIELDS

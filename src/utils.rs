@@ -145,14 +145,11 @@ pub fn free_id(serverside_id: u32, entity_state: &mut state::EntityState) {
     // HeadYaw lives on the ECS entity itself (see state::HeadYaw), azalea drops it
     // along with everything else when it despawns the entity for us
     // add new range and re-optimize the ranges
-    match id_pair {
-        Some((_, clientside_id)) => {
-            entity_state
-                .c_alloc_id_ranges
-                .push((clientside_id, clientside_id));
-            defrag_ranges(entity_state);
-        }
-        None => (),
+    if let Some((_, clientside_id)) = id_pair {
+        entity_state
+            .c_alloc_id_ranges
+            .push((clientside_id, clientside_id));
+        defrag_ranges(entity_state);
     }
     // drop any leftover appearance bookkeeping for the freed entity
     entity_state
@@ -223,7 +220,7 @@ pub fn state_to_node(
 
     if state.is_air() {
         param0 = 126;
-    } else if (BlockKind::try_from(state).unwrap() == BlockKind::CaveAir) && cave_air_glow {
+    } else if (BlockKind::from(state) == BlockKind::CaveAir) && cave_air_glow {
         param0 = 120; // custom node: glowing_air, used in nether
     } else {
         param0 = *media_state
@@ -236,7 +233,7 @@ pub fn state_to_node(
         // MC's level 0 is the source (no param2)
         // 1-15 is flowing, where the param2 low 3 bits are the height
         // bit 3 marks a falling column
-        let kind = BlockKind::try_from(state).unwrap();
+        let kind = BlockKind::from(state);
         if kind == BlockKind::Water || kind == BlockKind::Lava {
             let raw_level: u8 = state
                 .to_trait()
@@ -409,12 +406,7 @@ pub fn get_colormap(texture: &LuantiTexture) -> Option<(u8, u8, u8)> {
 pub fn get_block_at(mc_client: &mut Client, pos: &BlockPos) -> Option<BlockKind> {
     let world_lock = mc_client.world().ok()?;
     let world = world_lock.read();
-    let state = world.get_block_state(*pos);
-    if let Some(state_u) = state {
-        return Some(BlockKind::from(state_u));
-    } else {
-        return None;
-    }
+    world.get_block_state(*pos).map(BlockKind::from)
 }
 
 /// returns an empty string for 0
@@ -444,7 +436,7 @@ pub fn get_random_username() -> String {
 }
 
 pub fn mc_packet_name(command: &Event) -> String {
-    return String::from(match command {
+    String::from(match command {
         Event::Init => "Init",
         Event::Login => "Login",
         Event::Spawn => "Spawn",
@@ -458,7 +450,7 @@ pub fn mc_packet_name(command: &Event) -> String {
         Event::KeepAlive(_) => "KeepAlive",
         Event::Disconnect(_) => "Disconnect",
         _ => "Unknown", // should be exhaustive idk what the compiler wants here
-    });
+    })
 }
 
 pub fn mc_game_packet_name(packet: &ClientboundGamePacket) -> String {
@@ -467,8 +459,7 @@ pub fn mc_game_packet_name(packet: &ClientboundGamePacket) -> String {
     let s = format!("{:?}", packet);
     s.split('(')
         .next() // data variants
-        .or_else(|| s.split_whitespace().next()) // unit variants
-        .unwrap()
+        .unwrap_or(&s)
         .to_owned()
 }
 
@@ -528,6 +519,10 @@ pub(crate) struct RawEntityInfo {
 
 // split in two files purely for readability
 // entity_info holds basic info per entity kind, entity_variants has variants (surprisingly)
+#[expect(
+    clippy::expect_used,
+    reason = "Compile-time entity mapping files must match the bundled schema"
+)]
 static ENTITY_INFO: LazyLock<HashMap<String, RawEntityInfo>> = LazyLock::new(|| {
     let base_data = include_str!("../extra_data/entity_info.json");
     let variants_data = include_str!("../extra_data/entity_variants.json");
@@ -545,6 +540,10 @@ static ENTITY_INFO: LazyLock<HashMap<String, RawEntityInfo>> = LazyLock::new(|| 
     info
 });
 
+#[expect(
+    clippy::expect_used,
+    reason = "The build script checks the bundled fallback entry"
+)]
 fn entity_info(entity: EntityKind) -> &'static RawEntityInfo {
     ENTITY_INFO.get(entity.to_str()).unwrap_or_else(|| {
         ENTITY_INFO

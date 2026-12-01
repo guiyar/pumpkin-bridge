@@ -34,18 +34,10 @@ pub const CONTENT_ID_OFFSET: u16 = 128;
 #[derive(Clone)]
 pub enum HeartDisplay {
     Absorb,
-    Frozen,
     Normal,
     Poison,
     Wither,
 
-    HardcoreAbsorb,
-    HardcoreFrozen,
-    HardcoreNormal,
-    HardcorePoison,
-    HardcoreWither,
-
-    Vehicle,
     NoChange, // special value: do not change the heart texture
 }
 
@@ -818,53 +810,6 @@ fn generate_itemdef(item: ItemKind, inventory_image: String, placeable: bool) ->
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn protocol_777_registry_supplies_item_definitions() {
-        assert_eq!(azalea::protocol::packets::PROTOCOL_VERSION, 777);
-        let planks = ItemKind::PoplarPlanks;
-        let block = planks.to_str().parse::<BlockKind>().unwrap();
-        assert_eq!(block, BlockKind::PoplarPlanks);
-        let planks = generate_itemdef(planks, String::new(), true);
-        assert_eq!(planks.name, "minecraft:poplar_planks");
-        assert_eq!(planks.item_type, ItemType::Node);
-        let apple = generate_itemdef(ItemKind::Apple, String::new(), false);
-        assert!(apple.usable);
-        let pickaxe = generate_itemdef(ItemKind::DiamondPickaxe, String::new(), false);
-        assert_eq!(pickaxe.item_type, ItemType::Tool);
-        assert_eq!(pickaxe.stack_max, 1);
-    }
-
-    #[test]
-    fn items_with_different_block_names_remain_placeable() {
-        assert_eq!(
-            item_block(ItemKind::Redstone),
-            Some(BlockKind::RedstoneWire)
-        );
-        assert_eq!(item_block(ItemKind::WheatSeeds), Some(BlockKind::Wheat));
-        assert_eq!(item_block(ItemKind::Wheat), None);
-        assert_eq!(
-            item_block(ItemKind::SweetBerries),
-            Some(BlockKind::SweetBerryBush)
-        );
-        assert_eq!(item_block(ItemKind::Apple), None);
-    }
-
-    #[test]
-    fn placeholder_collision_matches_empty_full_and_partial_blocks() {
-        assert!(!placeholder_collision(BlockKind::Wheat.into()).0);
-        assert!(matches!(
-            placeholder_collision(BlockKind::Stone.into()),
-            (true, types::NodeBox::Regular)
-        ));
-        let (walkable, collision) = placeholder_collision(BlockKind::OakSlab.into());
-        assert!(walkable && matches!(collision, types::NodeBox::Fixed(_)));
-    }
-}
-
 fn placeholder_collision(state: BlockState) -> (bool, types::NodeBox) {
     let shape = state.base_collision_shape();
     if shape.is_empty() {
@@ -914,19 +859,23 @@ pub async fn get_node_def_command(
     // each kinds default state goes first, so the first state to claim a new signature also claims the block name
     // needed to get block items to render properly
     let default_ids = (0..=BlockState::MAX_STATE).filter(|&id| {
-        let state = BlockState::try_from(id).unwrap();
-        !state.is_air() && BlockState::from(BlockKind::try_from(state).unwrap()) == state
+        let Ok(state) = BlockState::try_from(id) else {
+            return false;
+        };
+        !state.is_air() && BlockState::from(BlockKind::from(state)) == state
     });
     let mut processed = vec![false; BlockState::MAX_STATE as usize + 1];
     for raw_id in default_ids.chain(0..=BlockState::MAX_STATE) {
         if std::mem::replace(&mut processed[raw_id as usize], true) {
             continue;
         }
-        let state = BlockState::try_from(raw_id).expect("id in MAX_STATE range is always valid");
+        let Ok(state) = BlockState::try_from(raw_id) else {
+            continue;
+        };
         if state.is_air() {
             continue;
         }
-        let kind = BlockKind::try_from(state).unwrap();
+        let kind = BlockKind::from(state);
 
         let (announce_name, mut feature) = if kind == BlockKind::Water || kind == BlockKind::Lava {
             generate_liquid_feature(kind, state, texture_pack_res)
@@ -1103,10 +1052,10 @@ pub fn generate_contentfeature(
     // extra_data/block_info.json
     let info = media_state.block_info.get(mc_name);
     let mut light_source = info.map(|i| i.light_source).unwrap_or(0);
-    if let Some(lit_value) = info.and_then(|i| i.lit_light_source) {
-        if state.to_trait().get_property("lit") == Some("true") {
-            light_source = lit_value;
-        }
+    if let Some(lit_value) = info.and_then(|i| i.lit_light_source)
+        && state.to_trait().get_property("lit") == Some("true")
+    {
+        light_source = lit_value;
     }
     let climbable = info.is_some_and(|i| i.climbable);
     let glasslike = info.is_some_and(|i| i.glasslike);
@@ -1388,4 +1337,51 @@ fn generate_liquid_feature(
         post_effect_color_shaded: false,
     };
     (announce_name, feature)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_777_registry_supplies_item_definitions() {
+        assert_eq!(azalea::protocol::packets::PROTOCOL_VERSION, 777);
+        let planks = ItemKind::PoplarPlanks;
+        let block = planks.to_str().parse::<BlockKind>().unwrap();
+        assert_eq!(block, BlockKind::PoplarPlanks);
+        let planks = generate_itemdef(planks, String::new(), true);
+        assert_eq!(planks.name, "minecraft:poplar_planks");
+        assert_eq!(planks.item_type, ItemType::Node);
+        let apple = generate_itemdef(ItemKind::Apple, String::new(), false);
+        assert!(apple.usable);
+        let pickaxe = generate_itemdef(ItemKind::DiamondPickaxe, String::new(), false);
+        assert_eq!(pickaxe.item_type, ItemType::Tool);
+        assert_eq!(pickaxe.stack_max, 1);
+    }
+
+    #[test]
+    fn items_with_different_block_names_remain_placeable() {
+        assert_eq!(
+            item_block(ItemKind::Redstone),
+            Some(BlockKind::RedstoneWire)
+        );
+        assert_eq!(item_block(ItemKind::WheatSeeds), Some(BlockKind::Wheat));
+        assert_eq!(item_block(ItemKind::Wheat), None);
+        assert_eq!(
+            item_block(ItemKind::SweetBerries),
+            Some(BlockKind::SweetBerryBush)
+        );
+        assert_eq!(item_block(ItemKind::Apple), None);
+    }
+
+    #[test]
+    fn placeholder_collision_matches_empty_full_and_partial_blocks() {
+        assert!(!placeholder_collision(BlockKind::Wheat.into()).0);
+        assert!(matches!(
+            placeholder_collision(BlockKind::Stone.into()),
+            (true, types::NodeBox::Regular)
+        ));
+        let (walkable, collision) = placeholder_collision(BlockKind::OakSlab.into());
+        assert!(walkable && matches!(collision, types::NodeBox::Fixed(_)));
+    }
 }

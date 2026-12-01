@@ -53,6 +53,7 @@
           ./Cargo.lock
           ./LICENSE
           ./build.rs
+          ./clippy.toml
           ./extra_data
           ./src
           ./tests

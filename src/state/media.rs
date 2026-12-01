@@ -2,7 +2,7 @@ use super::super::s2c::media::{BlockInfo, BlockMapping, LuantiTexture};
 use luanti_protocol::types::NodeBox;
 use std::collections::HashMap;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct MediaState {
     // maps "minecraft:item"
     pub item_texture_map: HashMap<String, LuantiTexture>,
@@ -14,16 +14,4 @@ pub struct MediaState {
     pub block_info: HashMap<String, BlockInfo>,
     // BlockState id -> Luanti content id used by utils::state_to_node
     pub state_content_ids: Vec<u16>,
-}
-
-impl Default for MediaState {
-    fn default() -> Self {
-        MediaState {
-            item_texture_map: HashMap::new(),
-            block_texture_map: HashMap::new(),
-            nodebox_lookup: HashMap::new(),
-            block_info: HashMap::new(),
-            state_content_ids: Vec::new(),
-        }
-    }
 }

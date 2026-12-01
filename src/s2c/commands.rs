@@ -23,7 +23,7 @@ pub async fn process(
         Event::Chat(message) => s2c::chat::send_message(luanti_conn, message).await,
         Event::Tick => (), // our on-tick actions are handled by a separate timer
         Event::Death(_) => {
-            s2c::player::death(luanti_conn, &mut proxy_state.player, &mc_client).await
+            s2c::player::death(luanti_conn, &mut proxy_state.player, mc_client).await
         }
         Event::Packet(packet_value) => match Arc::unwrap_or_clone(packet_value) {
             ClientboundGamePacket::BundleDelimiter(_) => (),

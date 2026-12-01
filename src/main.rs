@@ -1,5 +1,3 @@
-#![feature(slice_pattern)]
-#![feature(string_into_chars)]
 // fuck this warning.
 // sure the language doesn't need the parens, but this isn't codegolf. i need legible code
 #![allow(unused_parens)]

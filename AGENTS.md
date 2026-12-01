@@ -24,7 +24,9 @@
 
 - Format Rust with the pinned rustfmt and check it with
   `cargo fmt --all -- --check` in the Nix shell. Clippy correctness findings
-  fail the check. Complexity and function length guide review.
+  fail the check, as do production unwraps, expects and explicit panics.
+  Document local exceptions for checked source-data invariants and tests.
+  Complexity and function length guide review.
 - Add a deterministic regression test for reproducible correctness fixes.
   Cover changed trust boundaries and state transitions without a global
   line-coverage quota. Keep unit tests independent of networking and displays.

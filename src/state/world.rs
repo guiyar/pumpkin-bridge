@@ -1,20 +1,11 @@
 /// We anchor on the latest `total_ticks` we saw, then advance it by the change in
 /// `game_time` to get a continuously-updating daytime phase.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct TimeState {
     /// the most recent world-clock total_ticks (daylight-cycle tick counter).
     pub clock_total: u64,
     /// the game_time value that was present when `clock_total` was last updated.
     pub anchor_game_time: u64,
-}
-
-impl Default for TimeState {
-    fn default() -> Self {
-        Self {
-            clock_total: 0,
-            anchor_game_time: 0,
-        }
-    }
 }
 
 #[derive(Clone, PartialEq, Copy)]
@@ -34,10 +25,12 @@ pub struct ChunkBatchState {
 // default for sections we never got light data for
 const UNKNOWN_LIGHT: u8 = 14;
 
+type SectionLighting = ([u8; 4096], [u8; 4096]);
+
 #[derive(Clone, Default)]
 pub struct LightCache {
     pub delivery: TerrainDelivery,
-    sections: std::collections::HashMap<(i16, i16, i16), ([u8; 4096], [u8; 4096])>,
+    sections: std::collections::HashMap<(i16, i16, i16), SectionLighting>,
 }
 
 impl LightCache {

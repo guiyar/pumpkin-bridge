@@ -149,16 +149,9 @@ pub async fn edit_healthbar(mode: HeartDisplay, num: u32, conn: &LuantiConnectio
     // above 20: no change will be made to the number of hearts
     let heart_texture: &str = match mode {
         HeartDisplay::Absorb => "gui-sprites-hud-heart-absorbing_full.png",
-        HeartDisplay::Frozen => "gui-sprites-hud-heart-frozen_full.png",
         HeartDisplay::Normal => "gui-sprites-hud-heart-full.png",
         HeartDisplay::Poison => "gui-sprites-hud-heart-poisoned_full.png",
         HeartDisplay::Wither => "gui-sprites-hud-heart-withered_full.png",
-        HeartDisplay::HardcoreAbsorb => "gui-sprites-hud-heart-absorbing_hardcore_full.png",
-        HeartDisplay::HardcoreFrozen => "gui-sprites-hud-heart-frozen_hardcore_full.png",
-        HeartDisplay::HardcoreNormal => "gui-sprites-hud-heart-hardcore_full.png",
-        HeartDisplay::HardcorePoison => "gui-sprites-hud-heart-poisoned_hardcore_full.png",
-        HeartDisplay::HardcoreWither => "gui-sprites-hud-heart-withered_hardcore_full.png",
-        HeartDisplay::Vehicle => "gui-sprites-hud-heart-vehicle_full.png",
         HeartDisplay::NoChange => "",
     };
     if !heart_texture.is_empty() {

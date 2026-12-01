@@ -12,10 +12,10 @@ use luanti_protocol::types::{InventoryAction, InventoryLocation};
 use crate::s2c;
 use crate::state;
 
-pub fn set_mainhand(mc_client: &mut Client, specbox: Box<PlayerItemSpec>) {
+pub fn set_mainhand(mc_client: &mut Client, spec: PlayerItemSpec) {
     // hotbar_index: 0..8, first..last slot of hotbar
-    let PlayerItemSpec { item: hotbar_index } = *specbox;
-    let _ = mc_client.write_packet(ServerboundSetCarriedItem { slot: hotbar_index });
+    let PlayerItemSpec { item: hotbar_index } = spec;
+    mc_client.write_packet(ServerboundSetCarriedItem { slot: hotbar_index });
 }
 
 // inventory actions and crafting

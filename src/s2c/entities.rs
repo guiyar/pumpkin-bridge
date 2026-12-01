@@ -202,7 +202,7 @@ pub async fn add_entity(
                 z: utils::align_pos(vec_pos.z as f32) * 10.0,
             };
             // rotation behavior depends on the model bones
-            if let Some(_) = get_head_swivel(entity_type) {
+            if get_head_swivel(entity_type).is_some() {
                 // body only gets yaw, no pitch allowed
                 rotation = v3f {
                     x: x_rot as f32 * (360.0 / 256.0),
@@ -481,7 +481,7 @@ pub async fn entity_event(
             match entity_kind {
                 EntityKind::Rabbit => (),          // Rabbit Jump animation
                 EntityKind::SpawnerMinecart => (), // Reset cooldown to 200 ticks, only relevant to server
-                _ => warn!("{}", &bad_id_for_entity),
+                _ => warn!("{}", bad_id_for_entity),
             }
         }
         3 => {
@@ -498,7 +498,7 @@ pub async fn entity_event(
                 EntityKind::IronGolem => (),   // Attack animation and sound
                 EntityKind::Ravager => (),     // Attack animation for 10 ticks
                 EntityKind::Zoglin => (),      // Attack animation and sound
-                _ => warn!("{}", &bad_id_for_entity),
+                _ => warn!("{}", bad_id_for_entity),
             }
         }
         6 => (), // Taming Fail particles (smoke)
@@ -509,7 +509,7 @@ pub async fn entity_event(
             match entity_kind {
                 EntityKind::Sheep => (),       // Sheep eating grass animation
                 EntityKind::TntMinecart => (), // Ignite TntMinecart
-                _ => warn!("{}", &bad_id_for_entity),
+                _ => warn!("{}", bad_id_for_entity),
             }
         }
         11 => (),      // Iron golem holding flower for 20 seconds animation

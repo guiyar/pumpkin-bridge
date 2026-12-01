@@ -119,10 +119,7 @@ fn entity_in_crosshair(candidate: (&Position, &Physics), line: (Vec3, Vec3)) -> 
     }
     // check if the bounding box is on the line-of-sight
     let bounding_box = physics.bounding_box;
-    if utils::liang_barsky_3d(bounding_box, line.0, line.1) {
-        return true;
-    };
-    return false;
+    utils::liang_barsky_3d(bounding_box, line.0, line.1)
 }
 
 pub fn attack_crosshair(mc_client: &mut Client) {
@@ -151,7 +148,7 @@ pub fn attack_crosshair(mc_client: &mut Client) {
     // Get closest entity that matches entity_in_crosshair and isn't dead or local
     let entity = mc_client
         .nearest_entity_by::<(&Position, &Physics), (Without<LocalEntity>, Without<Dead>)>(
-            |e: (&Position, &Physics)| entity_in_crosshair(e.clone(), (line_origin, line_end)),
+            |e: (&Position, &Physics)| entity_in_crosshair(e, (line_origin, line_end)),
         );
     if let Ok(Some(entity)) = entity {
         mc_client.attack(entity.id())

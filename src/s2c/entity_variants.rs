@@ -255,13 +255,17 @@ pub fn get_entity_model(
     kind: EntityKind,
     extra: ExtraData,
 ) -> (String, String, Vec<String>, [f32; 3]) {
-    let base = utils::entity_info_by_key(kind.to_str()).unwrap_or_else(|| {
-        utils::entity_info_by_key("_default")
-            .expect("extra_data/entity_info.json missing a \"_default\" entry")
-    });
-    let visual_kind = base
-        .visual
-        .unwrap_or_else(|| panic!("entity_info.json entry for {kind:?} has no \"type\""));
+    let Some(base) =
+        utils::entity_info_by_key(kind.to_str()).or_else(|| utils::entity_info_by_key("_default"))
+    else {
+        return (
+            "sprite".into(),
+            String::new(),
+            vec!["unknown_node.png".into()],
+            [1.0; 3],
+        );
+    };
+    let visual_kind = base.visual.unwrap_or(utils::VisualKind::Texture);
 
     // dont make me create one variant per item stack, special-case those
     if kind == EntityKind::Item {
@@ -274,10 +278,7 @@ pub fn get_entity_model(
     }
 
     let mut model = base.model.clone().unwrap_or_default();
-    let base_slots = base
-        .textures
-        .clone()
-        .unwrap_or_else(|| panic!("entity_info.json entry for {:?} has no textures", kind));
+    let base_slots = base.textures.clone().unwrap_or_default();
     let mut size = base.size.unwrap_or([1.0, 1.0, 1.0]);
 
     let mut textures: Vec<String> = base_slots
@@ -343,7 +344,13 @@ pub fn get_entity_model(
 
     match visual_kind {
         utils::VisualKind::Model if model.is_empty() => {
-            panic!("entity_info.json entry for {kind:?} is type \"model\" but has no model")
+            warn!("entity_info.json entry for {kind:?} is type \"model\" but has no model");
+            return (
+                "sprite".into(),
+                String::new(),
+                vec!["unknown_node.png".into()],
+                size,
+            );
         }
         utils::VisualKind::Texture if textures.len() != 1 => {
             warn!(

@@ -1,7 +1,6 @@
 // code to get media to the client
 use crate::{settings, utils};
 use glam::Vec3 as v3f;
-use log::*;
 use luanti_protocol::commands::client_to_server;
 use luanti_protocol::commands::{server_to_client, server_to_client::ToClientCommand};
 use luanti_protocol::types::{
@@ -103,16 +102,16 @@ impl MediaCatalog {
             .into_iter()
             .filter_map(|name| self.0.get(&name).map(|(path, _)| (name, path)))
             .collect();
-        let num_bunches = u16::try_from(files.len().max(1)).expect("media request count is a u16");
+        let num_bunches = u16::try_from(files.len().max(1)).unwrap_or(u16::MAX);
         (0..num_bunches).map(move |index| {
             let mut file_data = Vec::new();
-            if let Some((name, path)) = files.get(usize::from(index)) {
-                if let Ok(data) = read_media(path) {
-                    file_data.push(MediaFileData {
-                        name: name.clone(),
-                        data,
-                    });
-                }
+            if let Some((name, path)) = files.get(usize::from(index))
+                && let Ok(data) = read_media(path)
+            {
+                file_data.push(MediaFileData {
+                    name: name.clone(),
+                    data,
+                });
             }
             ToClientCommand::Media(Box::new(server_to_client::MediaSpec {
                 num_bunches,
@@ -138,12 +137,12 @@ fn read_media(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 
 impl LuantiTexture {
     pub fn get_relative(&self) -> &str {
-        return &self.rel_path;
+        &self.rel_path
     }
     // ./block/thing.png -> block-thing.png
     // we need to keep the extension, luanti relies on that for file type
     pub fn to_luanti_safe(&self) -> String {
-        return self.get_relative().replace("./", "").replace("/", "-");
+        self.get_relative().replace("./", "").replace("/", "-")
     }
     pub fn from_string(rpath: &str) -> LuantiTexture {
         LuantiTexture {
@@ -170,15 +169,15 @@ fn media_files(path: &std::path::Path, limit: u8, model_mode: bool) -> Vec<PathB
         if !file_type.is_file() {
             continue;
         }
-        if !model_mode && entry_u.path().extension() != Some(&OsStr::new("png")) {
+        if !model_mode && entry_u.path().extension() != Some(OsStr::new("png")) {
             continue;
         };
-        if model_mode && entry_u.path().extension() != Some(&OsStr::new("b3d")) {
+        if model_mode && entry_u.path().extension() != Some(OsStr::new("b3d")) {
             continue;
         }
         ret.push(entry_u.path());
     }
-    return ret;
+    ret
 }
 
 // parse block texture map
@@ -215,9 +214,12 @@ impl RawDrawType {
             RawDrawType::NodeBox(_) => DrawType::NodeBox,
         };
         if let RawDrawType::NodeBox(a) = self {
-            return (dt, nodebox_mapping.get(a).unwrap().clone());
+            (
+                dt,
+                nodebox_mapping.get(a).cloned().unwrap_or(NodeBox::Regular),
+            )
         } else {
-            return (dt, NodeBox::Regular);
+            (dt, NodeBox::Regular)
         }
     }
 }
@@ -275,19 +277,18 @@ pub fn lookup_block_mapping<'a>(
 
 impl BlockMapping {
     pub fn get_tiledefs(&self, animation: &TileAnimationParams) -> [TileDef; 6] {
-        let mut ret_vec: Vec<TileDef> = Vec::new();
-        for i in 0..=5 {
-            let direction = match i {
-                0 => Direction::Up,
-                1 => Direction::Down,
-                2 => Direction::North,
-                3 => Direction::South,
-                4 => Direction::East,
-                5 => Direction::West,
-                _ => unreachable!(),
-            };
-            let texture = self.textures.get(&direction).unwrap();
-            ret_vec.push(TileDef {
+        let fallback = LuantiTexture::from_string("unknown_node.png");
+        [
+            Direction::Up,
+            Direction::Down,
+            Direction::North,
+            Direction::South,
+            Direction::East,
+            Direction::West,
+        ]
+        .map(|direction| {
+            let texture = self.textures.get(&direction).unwrap_or(&fallback);
+            TileDef {
                 name: texture.to_luanti_safe(),
                 animation: animation.clone(),
                 // PlantLike can't have backface culling or it'll cull itself
@@ -298,10 +299,8 @@ impl BlockMapping {
                 color_rgb: utils::get_colormap(texture),
                 scale: 0,
                 align_style: AlignStyle::Node,
-            })
-        }
-        let ret: [TileDef; 6] = ret_vec.as_array().unwrap().clone();
-        return ret;
+            }
+        })
     }
     // the 6 face textures in the same order get_tiledefs uses,
     // used for active objects with "cube" visual
@@ -314,21 +313,21 @@ impl BlockMapping {
             Direction::East,
             Direction::West,
         ]
-        .map(|d| self.textures.get(&d).unwrap().to_luanti_safe())
+        .map(|d| self.face_texture(&d))
     }
+    fn face_texture(&self, direction: &Direction) -> String {
+        self.textures
+            .get(direction)
+            .map_or_else(|| "unknown_node.png".into(), LuantiTexture::to_luanti_safe)
+    }
+
     pub fn to_safe_cube(&self) -> String {
-        return format!(
+        format!(
             "[inventorycube{{{}{{{}{{{}",
-            self.textures.get(&Direction::Up).unwrap().to_luanti_safe(),
-            self.textures
-                .get(&Direction::North)
-                .unwrap()
-                .to_luanti_safe(),
-            self.textures
-                .get(&Direction::East)
-                .unwrap()
-                .to_luanti_safe()
-        );
+            self.face_texture(&Direction::Up),
+            self.face_texture(&Direction::North),
+            self.face_texture(&Direction::East)
+        )
     }
 }
 
@@ -370,6 +369,10 @@ struct RawBlockMapping {
 // Every BlockState of a block gets its own entry, keyed by
 // "prop1=val1,prop2=val2" like in Minecraft blockstate JSON (alphabetic)
 // See utils::variant_key_from_state where the key is built
+#[expect(
+    clippy::unwrap_used,
+    reason = "Mappings are embedded source data with a fixed schema"
+)]
 pub fn load_block_mappings(
     nodebox_mapping: &HashMap<String, NodeBox>,
 ) -> HashMap<String, HashMap<String, BlockMapping>> {
@@ -432,19 +435,27 @@ pub struct BlockInfo {
     pub cutout: bool,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "Block metadata is embedded source data with a fixed schema"
+)]
 pub fn load_block_info() -> HashMap<String, BlockInfo> {
     let data = include_bytes!("../../extra_data/block_info.json");
     serde_json::from_slice(data).expect("extra_data/block_info.json is invalid")
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "Item mappings are embedded source data with a fixed schema"
+)]
 pub fn load_item_mappings() -> HashMap<String, LuantiTexture> {
     let data = include_bytes!("../../extra_data/item_texture_map.json");
     let raw_map: HashMap<String, String> = serde_json::from_slice(data).unwrap();
-    let parsed_map = raw_map
+
+    raw_map
         .into_iter()
         .map(|(k, v)| (k, LuantiTexture::from_string(&v)))
-        .collect();
-    return parsed_map;
+        .collect()
 }
 
 // magic value
@@ -472,17 +483,21 @@ fn generate_nodebox(cuboids: Vec<[i8; 6]>) -> NodeBox {
             }),
         })
     }
-    return NodeBox::Fixed(NodeBoxFixed { fixed: ab_bounds });
+    NodeBox::Fixed(NodeBoxFixed { fixed: ab_bounds })
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "Nodeboxes are embedded source data with a fixed schema"
+)]
 pub fn load_nodeboxes() -> HashMap<String, NodeBox> {
     let data = include_bytes!("../../extra_data/nodeboxes.json");
     let raw_map: HashMap<String, Vec<[i8; 6]>> = serde_json::from_slice(data).unwrap();
-    let parsed_map = raw_map
+
+    raw_map
         .into_iter()
         .map(|(k, v)| (k, generate_nodebox(v)))
-        .collect();
-    return parsed_map;
+        .collect()
 }
 
 pub fn get_empty_tiledefs() -> [TileDef; 6] {
@@ -496,12 +511,12 @@ pub fn get_empty_tiledefs() -> [TileDef; 6] {
         scale: 1,
         align_style: AlignStyle::Node,
     };
-    return [
+    [
         td.clone(),
         td.clone(),
         td.clone(),
         td.clone(),
         td.clone(),
         td,
-    ];
+    ]
 }

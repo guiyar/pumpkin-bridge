@@ -699,6 +699,10 @@ struct BannerPatternData {
     pattern_items: HashMap<String, Vec<String>>,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "An invalid embedded banner table is a source data error"
+)]
 static BANNER_PATTERNS: LazyLock<BannerPatternData> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../extra_data/banner_patterns.json"))
         .expect("extra_data/banner_patterns.json is invalid")

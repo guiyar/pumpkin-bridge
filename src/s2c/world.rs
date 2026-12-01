@@ -7,7 +7,6 @@ use state::world::Dimensions;
 use azalea::BlockPos;
 use azalea::core::position::{ChunkPos, ChunkSectionBlockPos};
 use azalea::registry::builtin::BlockKind;
-use core::slice::SlicePattern;
 use log::*;
 
 use glam::I16Vec3 as v3i16;
@@ -128,7 +127,7 @@ pub async fn initialize_16node_chunk(
     light_cache.delivery.sent(wire_pos, true);
 
     // update spawners
-    for state_arr_i in 0..4096 {
+    for (state_arr_i, state) in state_arr.iter().enumerate() {
         let x = state_arr_i % 16;
         let y = (state_arr_i / 16) % 16;
         let z = state_arr_i / 256;
@@ -137,7 +136,7 @@ pub async fn initialize_16node_chunk(
             y: y_pos as i32 * 16 + y as i32,
             z: z_pos as i32 * 16 + z as i32,
         };
-        let kind = BlockKind::from(state_arr[state_arr_i]);
+        let kind = BlockKind::from(*state);
         s2c::particles::sync_block_spawner(block_pos, kind, conn, particle_spawners).await;
     }
 }
@@ -346,9 +345,8 @@ pub async fn send_level_chunk(
     // Sky light goes in Luanti's day bank, block light in the night bank so that
     // darkness at night and in caves works via Luantis getLightBlend()
     let section_light = decode_section_light(geometry, light_data);
-    let mut chunk_y_pos: i16 = section_light.base_chunk_y;
-    let mut section_index = 0usize;
-    for section in sections {
+    for (section_index, section) in sections.iter().enumerate() {
+        let chunk_y_pos = section_light.base_chunk_y + section_index as i16;
         // foreach possible section height (-4 .. 20)
         // for each block in the 16^3 chunke
         for z in 0..16 {
@@ -381,8 +379,6 @@ pub async fn send_level_chunk(
             particle_spawners,
         )
         .await;
-        chunk_y_pos += 1;
-        section_index += 1;
     }
 }
 
@@ -407,36 +403,38 @@ pub async fn section_block_update(
     let Ok(world_lock) = mc_client.world() else {
         return;
     };
-    let world = world_lock.read();
-    if !chunk_is_loaded(&world, section_pos.x, section_pos.z) {
-        // the chunk usually arrives right after this in the same batch,
-        // at which point the full section (with spawners) gets sent anyway
-        warn!(
-            "Got S2C SectionBlocksUpdate for unloaded section {:?}, skipping",
-            section_pos
-        );
-        return;
-    }
-    for z in 0..16 {
-        for y in 0..16 {
-            for x in 0..16 {
-                let cs_pos = ChunkSectionBlockPos {
-                    x: x as u8,
-                    y: y as u8,
-                    z: z as u8,
-                };
-                let state;
-                if let Some(bstate) = states.into_iter().find(|i| i.pos == cs_pos) {
-                    state = bstate.state;
-                } else {
-                    let block_pos = BlockPos {
-                        x: (section_pos.x * 16) + x as i32,
-                        y: (section_pos.y * 16) + y as i32,
-                        z: (section_pos.z * 16) + z as i32,
+    {
+        let world = world_lock.read();
+        if !chunk_is_loaded(&world, section_pos.x, section_pos.z) {
+            // the chunk usually arrives right after this in the same batch,
+            // at which point the full section (with spawners) gets sent anyway
+            warn!(
+                "Got S2C SectionBlocksUpdate for unloaded section {:?}, skipping",
+                section_pos
+            );
+            return;
+        }
+        for z in 0..16 {
+            for y in 0..16 {
+                for x in 0..16 {
+                    let cs_pos = ChunkSectionBlockPos {
+                        x: x as u8,
+                        y: y as u8,
+                        z: z as u8,
                     };
-                    state = world.get_block_state(block_pos).unwrap_or_default();
+                    let state;
+                    if let Some(bstate) = states.iter().find(|i| i.pos == cs_pos) {
+                        state = bstate.state;
+                    } else {
+                        let block_pos = BlockPos {
+                            x: (section_pos.x * 16) + x as i32,
+                            y: (section_pos.y * 16) + y as i32,
+                            z: (section_pos.z * 16) + z as i32,
+                        };
+                        state = world.get_block_state(block_pos).unwrap_or_default();
+                    }
+                    nodearr[x + (y * 16) + (z * 256)] = state;
                 }
-                nodearr[x + (y * 16) + (z * 256)] = state;
             }
         }
     }
@@ -627,7 +625,9 @@ pub async fn light_update(
     }
 
     for (section_index, nodearr) in section_nodes {
-        let (sky, block) = resolved[section_index].as_ref().unwrap();
+        let Some((sky, block)) = &resolved[section_index] else {
+            continue;
+        };
         initialize_16node_chunk(
             *chunk_x_pos as i16,
             section_light.base_chunk_y + section_index as i16,
