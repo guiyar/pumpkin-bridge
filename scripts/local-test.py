@@ -225,10 +225,12 @@ def benchmark(args, stack, directory, environment, pumpkin, bridge, port):
         for _ in range(30):
             sample("idle")
             time.sleep(1)
-        client = start(stack, "runtime", [
+        fixture = args.inventory_fixture
+        command_line = [
             "cargo", "test", "--release", "--locked", "--test", "pumpkin_inventory",
             "runtime_benchmark", "--", "--ignored", "--nocapture",
-        ], directory, {**environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{port}"},
+        ] if fixture is None else [str(fixture.resolve()), "runtime_benchmark", "--ignored", "--nocapture"]
+        client = start(stack, "runtime", command_line, directory, {**environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{port}"},
             cwd=Path(__file__).resolve().parents[1])
         phase = "initial"
         positioned = False
@@ -261,13 +263,23 @@ def benchmark(args, stack, directory, environment, pumpkin, bridge, port):
             raise RuntimeError("Headless runtime fixture failed")
         report = (directory / "runtime.log").read_text(errors="replace")
         disconnect = int(re.search(r"BENCH disconnect (\d+)", report)[1])
-        exit_code = bridge.wait(timeout=args.timeout)
+        deadline = time.monotonic() + args.timeout
+        while bridge.poll() is None and "Session ended" not in (directory / "bridge.log").read_text(errors="replace"):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Bridge did not finish the benchmark session")
+            time.sleep(0.1)
+        cleanup_delay = (time.time_ns() - disconnect) / 1e9
+        exit_code = bridge.poll()
+        if exit_code is None:
+            for _ in range(10):
+                sample("post_disconnect")
+                time.sleep(1)
         server_report = (directory / "pumpkin.log").read_text(errors="replace")
         route_complete = all(
             f"Teleported BridgeSmoke to 16.5, 170, {47.5 + 16 * step}" in server_report
             for step in range(1, 19)
         ) and re.search(r"BENCH traversal_end \d+ Vec3\(-170\.0, [^,]+, 3350\.0\)", report) is not None
-        result = {"bridge_exit": exit_code, "exit_after_client_upper_bound_s": (time.time_ns() - disconnect) / 1e9,
+        result = {"bridge_exit": exit_code, "exit_after_client_upper_bound_s": cleanup_delay,
                   "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK"),
                   "route_progress": route_complete}
         (directory / "outcome.json").write_text(json.dumps(result, indent=2))

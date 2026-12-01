@@ -166,3 +166,42 @@ The first protocol 777 release compile took 45m 03s on the same host, with
 one Nix build job and two Cargo compiler jobs. That excludes fetching and
 vendoring the new Azalea pin. The release test executable took another 43s.
 Pumpkin and Luanti used the existing Nixpkgs binaries.
+
+## Bounded light cache and event queue
+
+A protocol 777 run with the packed light cache completed all 18 waypoints and
+received 16,089 distinct MapBlocks. It used the same fixture route and the
+pinned release toolchain. The historical runs above use an earlier bridge
+revision and different probes, so this is a comparison across revisions.
+
+| Metric | Observed |
+| --- | ---: |
+| First MapBlock from ClientReady | 124.7 ms |
+| Initial 3 × 3 footprint from ClientReady | 5.19 s |
+| Peak sampled bridge event queue | 68 events |
+| Peak cached light sections | 7,896 |
+| Peak cached light payload | 8,267,511 bytes |
+| Traversal RSS, first and peak | 205,217,792 and 205,742,080 bytes |
+| RSS during ten post-disconnect samples | 204,636,160 bytes |
+| Upper bound on session cleanup time | 1.05 s |
+
+Peak light payload excludes allocator and cache metadata. RSS stayed near
+the traversal peak after disconnect even though the listener returned to
+idle. The run did not measure control latency or queue age.
+
+The graphical reconnect fixture rejected the proposed 512-event limit and
+then the 1,024-event limit, at observed depths of 526 and 1,066 before
+ClientReady. The final **4,096-event** bridge queue passed the fixture.
+Azalea's unbounded sender can still overshoot the observed limit before
+the relay runs.
+
+Build the bridge and fixture in the pinned Rust shell and pass both
+executables to the runtime shell.
+
+```sh
+nix develop --command python3 scripts/local-test.py benchmark \
+  --bridge ./target/release/bridgetest --inventory-fixture "$fixture" --keep
+```
+
+The retained run is in `/tmp/pumpkinbridge-vagshvx8`. See `process.csv` for
+RSS, `bridge.log` for the resource samples, and `runtime.log` for fixture timing.
