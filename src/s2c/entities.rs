@@ -39,7 +39,8 @@ pub enum EAddType {
 }
 
 // ID 0 would make the client pick one itself. Reserved in state::EntityState.
-pub const PLAYER_CLIENT_ID: u16 = 1;
+pub const PLAYER_CLIENT_ID: state::entities::LuantiObjectId =
+    state::entities::LuantiObjectId::from_packet(1);
 const PLAYER_MESH: &str = "villager.b3d"; // TODO we have no model
 const PLAYER_TEXTURE: &str = "villager.png";
 // (collision box height, eye height) of the player when standing, also used for all entities
@@ -143,7 +144,7 @@ pub fn appearance_update_message(
 // the collision box and camera of the local player follow the MC pose
 pub fn player_dimensions_message(dimensions: (f32, f32)) -> server_to_client::ActiveObjectMessage {
     server_to_client::ActiveObjectMessage {
-        id: PLAYER_CLIENT_ID,
+        id: PLAYER_CLIENT_ID.into_packet(),
         data: ActiveObjectCommand::SetProperties(luanti_protocol::types::AOCSetProperties {
             newprops: build_object_properties(
                 String::from("mesh"),
@@ -166,7 +167,7 @@ pub async fn add_entity(
 ) {
     let is_player: bool;
     let name: String;
-    let c_id: u16;
+    let c_id: state::entities::LuantiObjectId;
     let position: v3f;
     let rotation: v3f;
     let mesh: String;
@@ -189,18 +190,16 @@ pub async fn add_entity(
             } = packet_data;
             is_player = false;
             name = format!("UUID-{}", uuid);
-            let Some(id) = utils::allocate_id(serverside_id.0 as u32, entity_state) else {
+            let Some(id) = utils::allocate_id(serverside_id, entity_state) else {
                 return;
             };
             c_id = id;
 
             // mirror_pos/align_pos operate on raw block-unit coordinates, so
             // they're applied before the *10 wire scale.
-            position = v3f {
-                x: utils::mirror_pos(vec_pos.x as f32) * 10.0,
-                y: utils::align_pos(vec_pos.y as f32) * 10.0,
-                z: utils::align_pos(vec_pos.z as f32) * 10.0,
-            };
+            position = state::LuantiNodePosition::from_minecraft(vec_pos)
+                .wire()
+                .into_packet();
             // rotation behavior depends on the model bones
             if get_head_swivel(entity_type).is_some() {
                 // body only gets yaw, no pitch allowed
@@ -249,13 +248,13 @@ pub async fn add_entity(
     };
 
     let added_object: AddedObject = AddedObject {
-        id: c_id,
+        id: c_id.into_packet(),
         typ: 101, // idk
         init_data: GenericInitData {
             version: 1, // used a packet sniffer, idk if there are other versions
             name,
             is_player, // possibly a lie, but thats not the clients problem anyways
-            id: c_id,
+            id: c_id.into_packet(),
             position,
             rotation,
             hp: 100, // entity deaths handled by server
@@ -318,8 +317,8 @@ pub async fn remove_entity(
             warn!("Got S2C RemoveEntity with unknown ID, skipping!");
             continue;
         };
-        entity_ids_adjusted.push(*clientside_id);
-        utils::free_id(entity_id.0 as u32, entity_state);
+        entity_ids_adjusted.push(clientside_id.into_packet());
+        utils::free_id(*entity_id, entity_state);
     }
     if !entity_ids_adjusted.is_empty() {
         let clientbound_removeentity = ToClientCommand::ActiveObjectRemoveAdd(Box::new(
@@ -437,7 +436,7 @@ pub async fn damage_flash(
         return;
     };
     let sethealth_punch = |hp| server_to_client::ActiveObjectMessage {
-        id: clientside_id,
+        id: clientside_id.into_packet(),
         data: ActiveObjectCommand::Punched(luanti_protocol::types::AOCPunched { hp }),
     };
     let clientbound_punched = ToClientCommand::ActiveObjectMessages(Box::new(

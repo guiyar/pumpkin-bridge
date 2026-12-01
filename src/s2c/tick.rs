@@ -53,7 +53,7 @@ pub async fn tick(
         proxy_state.chat.prev_subtitle_string = formatted_str.clone();
         let subtitle_update_command =
             ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-                server_id: s2c::defs::SUBTITLE_ID,
+                server_id: s2c::defs::SUBTITLE_ID.into_packet(),
                 stat: server_to_client::HudStat::Text(formatted_str),
             }));
         if luanti_conn.send(subtitle_update_command).is_err() {
@@ -99,13 +99,11 @@ pub async fn tick(
                 let head_pitch = look_direction.x_rot();
                 // update body rotation and pos/vel/acc
                 aom_vector.push(ActiveObjectMessage {
-                    id: *clientside_id,
+                    id: clientside_id.into_packet(),
                     data: types::ActiveObjectCommand::UpdatePosition(types::AOCUpdatePosition {
-                        position: v3f {
-                            x: utils::mirror_pos(position.x as f32) * 10.0,
-                            y: utils::align_pos(position.y as f32) * 10.0,
-                            z: utils::align_pos(position.z as f32) * 10.0,
-                        },
+                        position: state::LuantiNodePosition::from_minecraft(**position)
+                            .wire()
+                            .into_packet(),
                         velocity: v3f {
                             // blocks-per-tick to wireblocks-per-second (20Hz ticks * luanti wire format 10x)
                             x: utils::mirror_vec(physics.velocity.x as f32) * 200.0,
@@ -147,7 +145,7 @@ pub async fn tick(
                         },
                     };
                     aom_vector.push(ActiveObjectMessage {
-                        id: *clientside_id,
+                        id: clientside_id.into_packet(),
                         data: types::ActiveObjectCommand::SetBonePosition(
                             types::AOCSetBonePosition {
                                 bone: swivel.bone,
@@ -215,7 +213,7 @@ pub async fn tick(
             .entity_appearance
             .insert(entity_id, (mesh.clone(), textures.clone(), size));
         aom_vector.push(s2c::entities::appearance_update_message(
-            clientside_id,
+            clientside_id.into_packet(),
             visual,
             mesh,
             textures,

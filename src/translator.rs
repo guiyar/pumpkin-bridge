@@ -22,7 +22,7 @@ pub async fn client_handler(
     luanti_conn: &mut LuantiConnection,
     settings: Config,
     upstream: ServerAddr,
-    texture_resolution: u16,
+    texture_resolution: crate::settings::TextureResolution,
     session: &mut handshake::UpstreamSession,
 ) -> Result<()> {
     // initialize global state
@@ -153,10 +153,10 @@ pub async fn client_handler(
                 }
                 match &command {
                     ToServerCommand::GotBlocks(packet) => {
-                        for block in &packet.blocks { proxy_state.light.delivery.acknowledge(*block); }
+                        for block in &packet.blocks { proxy_state.light.delivery.acknowledge(state::world::LuantiMapBlockPos::from_packet(*block)); }
                     }
                     ToServerCommand::Deletedblocks(packet) => {
-                        for block in &packet.blocks { proxy_state.light.delivery.invalidate(*block); }
+                        for block in &packet.blocks { proxy_state.light.delivery.invalidate(state::world::LuantiMapBlockPos::from_packet(*block)); }
                     }
                     ToServerCommand::Playerpos(_) | ToServerCommand::Interact(_) | ToServerCommand::Damage(_)
                         if hold.is_some() => continue,
@@ -177,7 +177,7 @@ pub async fn client_handler(
                     if let ClientboundGamePacket::ForgetLevelChunk(packet) = &**packet
                         && let Some(pos) = state::world::checked_mapblock(packet.pos.x, 0, packet.pos.z)
                     {
-                        proxy_state.light.delivery.forget_column(pos.x, pos.z);
+                        proxy_state.light.delivery.forget_column(pos.into_packet().x, pos.into_packet().z);
                     }
                     let respawn = matches!(&**packet, ClientboundGamePacket::Respawn(_));
                     let teleport = match &**packet {
@@ -245,7 +245,7 @@ fn terrain_requirement(
     deadline: Option<tokio::time::Instant>,
     target: Option<&luanti_protocol::commands::server_to_client::MovePlayerSpec>,
     now: tokio::time::Instant,
-) -> Result<Option<Vec<glam::I16Vec3>>, TerrainError> {
+) -> Result<Option<Vec<state::world::LuantiMapBlockPos>>, TerrainError> {
     let Some(deadline) = deadline else {
         return Ok(None);
     };
@@ -253,7 +253,12 @@ fn terrain_requirement(
         return Err(TerrainError::Timeout);
     }
     target
-        .map(|position| state::world::required_blocks(position.pos).ok_or(TerrainError::OutOfRange))
+        .map(|position| {
+            state::world::required_blocks(state::player::LuantiWirePosition::from_packet(
+                position.pos,
+            ))
+            .ok_or(TerrainError::OutOfRange)
+        })
         .transpose()
 }
 

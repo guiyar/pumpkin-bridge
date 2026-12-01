@@ -109,7 +109,10 @@ pub fn mirror_yaw(yaw: f32) -> f32 {
     -yaw
 }
 
-pub fn allocate_id(serverside_id: u32, entity_state: &mut state::EntityState) -> Option<u16> {
+pub fn allocate_id(
+    serverside_id: azalea::core::entity_id::MinecraftEntityId,
+    entity_state: &mut state::EntityState,
+) -> Option<state::entities::LuantiObjectId> {
     // pick smallest range
     let i_smallest_range = entity_state
         .c_alloc_id_ranges
@@ -128,24 +131,27 @@ pub fn allocate_id(serverside_id: u32, entity_state: &mut state::EntityState) ->
         entity_state.c_alloc_id_ranges[i_smallest_range].0 += 1;
     }
     // add ID pair to maps, return
+    let clientside_id = state::entities::LuantiObjectId::from_packet(clientside_id);
     entity_state
         .entity_id_map
-        .insert(serverside_id.into(), clientside_id);
+        .insert(serverside_id, clientside_id);
     Some(clientside_id)
 }
 
-pub fn free_id(serverside_id: u32, entity_state: &mut state::EntityState) {
+pub fn free_id(
+    serverside_id: azalea::core::entity_id::MinecraftEntityId,
+    entity_state: &mut state::EntityState,
+) {
     // remove from maps
-    let id_pair = entity_state
-        .entity_id_map
-        .remove_by_left(&serverside_id.into());
+    let id_pair = entity_state.entity_id_map.remove_by_left(&serverside_id);
     entity_state
         .entities_update_scheduled
-        .retain(|x| *x != serverside_id.into()); // may be scheduled several times
+        .retain(|x| *x != serverside_id); // may be scheduled several times
     // HeadYaw lives on the ECS entity itself (see state::HeadYaw), azalea drops it
     // along with everything else when it despawns the entity for us
     // add new range and re-optimize the ranges
     if let Some((_, clientside_id)) = id_pair {
+        let clientside_id = clientside_id.into_packet();
         entity_state
             .c_alloc_id_ranges
             .push((clientside_id, clientside_id));
@@ -154,8 +160,8 @@ pub fn free_id(serverside_id: u32, entity_state: &mut state::EntityState) {
     // drop any leftover appearance bookkeeping for the freed entity
     entity_state
         .appearance_update_scheduled
-        .retain(|x| *x != serverside_id.into());
-    entity_state.entity_appearance.remove(&serverside_id.into());
+        .retain(|x| *x != serverside_id);
+    entity_state.entity_appearance.remove(&serverside_id);
 }
 
 fn defrag_ranges(entity_state: &mut state::EntityState) {
@@ -210,23 +216,26 @@ pub fn variant_key_from_state(state: BlockState) -> String {
 pub fn state_to_node(
     state: BlockState,
     cave_air_glow: bool,
-    light: (u8, u8), // (day/sky, block) nibbles, 0..=15
+    light: state::LightLevels,
     media_state: &state::MediaState,
 ) -> MapNode {
-    let param0: u16;
-    let (day, block_light) = light;
+    let content_id: ContentId;
+    let state::LightLevels {
+        sky: day,
+        block: block_light,
+    } = light;
     let param1: u8 = (day & 0x0f) | ((block_light & 0x0f) << 4);
     let mut param2: u8 = 0;
 
     if state.is_air() {
-        param0 = 126;
+        content_id = ContentId::AIR;
     } else if (BlockKind::from(state) == BlockKind::CaveAir) && cave_air_glow {
-        param0 = 120; // custom node: glowing_air, used in nether
+        content_id = ContentId(120); // custom node: glowing_air, used in nether
     } else {
-        param0 = *media_state
+        content_id = *media_state
             .state_content_ids
             .get(state.id() as usize)
-            .unwrap_or(&125); // 125 is engine reserved for unknown
+            .unwrap_or(&ContentId(125)); // 125 is engine reserved for unknown
 
         // Water/lava: all flowing (non-source) states share one content id
         // surface height uses param2 low 3 bits (CPT2_FLOWINGLIQUID)
@@ -248,7 +257,7 @@ pub fn state_to_node(
     }
 
     MapNode {
-        content_id: ContentId(param0),
+        content_id,
         param1,
         param2,
     }

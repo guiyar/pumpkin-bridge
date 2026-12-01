@@ -53,7 +53,7 @@ pub enum FoodDisplay {
 pub async fn register_nodes(
     luanti_conn: &mut LuantiConnection,
     media_state: &mut MediaState,
-    texture_pack_res: u16,
+    texture_pack_res: crate::settings::TextureResolution,
 ) {
     let _ = luanti_conn.send(get_node_def_command(texture_pack_res, media_state).await);
 }
@@ -117,15 +117,24 @@ pub fn register_rules(luanti_conn: &mut LuantiConnection) {
 }
 
 // misc GUI/formspec stuff
-pub const HEALTHBAR_ID: u32 = 0;
-pub const FOODBAR_ID: u32 = 1;
-pub const AIRBAR_ID: u32 = 2;
-pub const SUBTITLE_ID: u32 = 3;
-pub const EFFECTS_ID: u32 = 4;
-pub const HOTBAR_ID: u32 = 5;
-pub const XPBAR_BG_ID: u32 = 6;
-pub const XPBAR_ID: u32 = 7;
-pub const XPLEVEL_ID: u32 = 8;
+#[derive(Clone, Copy)]
+pub struct HudId(u32);
+
+impl HudId {
+    pub fn into_packet(self) -> u32 {
+        self.0
+    }
+}
+
+pub const HEALTHBAR_ID: HudId = HudId(0);
+pub const FOODBAR_ID: HudId = HudId(1);
+pub const AIRBAR_ID: HudId = HudId(2);
+pub const SUBTITLE_ID: HudId = HudId(3);
+pub const EFFECTS_ID: HudId = HudId(4);
+pub const HOTBAR_ID: HudId = HudId(5);
+pub const XPBAR_BG_ID: HudId = HudId(6);
+pub const XPBAR_ID: HudId = HudId(7);
+pub const XPLEVEL_ID: HudId = HudId(8);
 
 // cropped to fill the bar
 pub const XPBAR_TEXTURE: &str = "gui-sprites-hud-experience_bar_progress.png";
@@ -335,7 +344,7 @@ pub fn empty_inventory() -> ToClientCommand {
 
 pub fn add_healthbar() -> ToClientCommand {
     ToClientCommand::Hudadd(Box::new(server_to_client::HudaddSpec {
-        server_id: HEALTHBAR_ID,
+        server_id: HEALTHBAR_ID.into_packet(),
         typ: 2,
         pos: v2f { x: 0.5, y: 1.0 },
         name: String::from(""),
@@ -360,7 +369,7 @@ pub fn add_healthbar() -> ToClientCommand {
 
 pub fn add_foodbar() -> ToClientCommand {
     ToClientCommand::Hudadd(Box::new(server_to_client::HudaddSpec {
-        server_id: FOODBAR_ID,
+        server_id: FOODBAR_ID.into_packet(),
         typ: 2,
         pos: v2f { x: 0.5, y: 1.0 },
         name: String::from(""),
@@ -385,7 +394,7 @@ pub fn add_foodbar() -> ToClientCommand {
 
 pub fn add_airbar() -> ToClientCommand {
     ToClientCommand::Hudadd(Box::new(server_to_client::HudaddSpec {
-        server_id: AIRBAR_ID,
+        server_id: AIRBAR_ID.into_packet(),
         typ: 2,
         pos: v2f { x: 0.5, y: 1.0 },
         name: String::from(""),
@@ -410,7 +419,7 @@ pub fn add_airbar() -> ToClientCommand {
 
 pub fn add_subtitlebox() -> ToClientCommand {
     ToClientCommand::Hudadd(Box::new(server_to_client::HudaddSpec {
-        server_id: SUBTITLE_ID,
+        server_id: SUBTITLE_ID.into_packet(),
         typ: 1,
         pos: v2f { x: 0.5, y: 1.0 },
         name: String::from(""),
@@ -435,7 +444,7 @@ pub fn add_subtitlebox() -> ToClientCommand {
 
 pub fn add_effect_img() -> ToClientCommand {
     ToClientCommand::Hudadd(Box::new(server_to_client::HudaddSpec {
-        server_id: EFFECTS_ID,
+        server_id: EFFECTS_ID.into_packet(),
         typ: 0,
         pos: v2f { x: 1.0, y: 0.0 },
         name: String::new(),
@@ -458,7 +467,7 @@ pub fn add_effect_img() -> ToClientCommand {
 
 pub fn add_hudbar() -> ToClientCommand {
     ToClientCommand::Hudadd(Box::new(server_to_client::HudaddSpec {
-        server_id: HOTBAR_ID,
+        server_id: HOTBAR_ID.into_packet(),
         typ: 8, // HUD_ELEM_HOTBAR
         pos: v2f { x: 0.5, y: 1.0 },
         name: String::new(),
@@ -482,7 +491,7 @@ pub fn add_hudbar() -> ToClientCommand {
 // two stacked images, static background and the progress bar texture
 pub fn add_xpbar_bg() -> ToClientCommand {
     ToClientCommand::Hudadd(Box::new(server_to_client::HudaddSpec {
-        server_id: XPBAR_BG_ID,
+        server_id: XPBAR_BG_ID.into_packet(),
         typ: 0,
         pos: v2f { x: 0.5, y: 1.0 },
         name: String::new(),
@@ -507,7 +516,7 @@ pub fn add_xpbar_bg() -> ToClientCommand {
 
 pub fn add_xpbar() -> ToClientCommand {
     ToClientCommand::Hudadd(Box::new(server_to_client::HudaddSpec {
-        server_id: XPBAR_ID,
+        server_id: XPBAR_ID.into_packet(),
         typ: 0,
         pos: v2f { x: 0.5, y: 1.0 },
         name: String::new(),
@@ -533,7 +542,7 @@ pub fn add_xpbar() -> ToClientCommand {
 
 pub fn add_xplevel() -> ToClientCommand {
     ToClientCommand::Hudadd(Box::new(server_to_client::HudaddSpec {
-        server_id: XPLEVEL_ID,
+        server_id: XPLEVEL_ID.into_packet(),
         typ: 1,
         pos: v2f { x: 0.5, y: 1.0 },
         name: String::new(),
@@ -845,7 +854,7 @@ fn placeholder_collision(state: BlockState) -> (bool, types::NodeBox) {
 // gets resolved to its own shape in scripts/texture_maps.py, then deduplicated here.
 // the resulting table is stored on MediaState for utils::state_to_node to use
 pub async fn get_node_def_command(
-    texture_pack_res: u16,
+    texture_pack_res: crate::settings::TextureResolution,
     media_state: &mut MediaState,
 ) -> ToClientCommand {
     let mut content_features: Vec<(u16, ContentFeatures)> = Vec::new();
@@ -853,7 +862,7 @@ pub async fn get_node_def_command(
     let mut signature_to_id: HashMap<String, u16> = HashMap::new();
     // non default variants get "name_1" etc to have unique names
     let mut name_variant_counts: HashMap<String, u32> = HashMap::new();
-    let mut state_content_ids: Vec<u16> = vec![0u16; BlockState::MAX_STATE as usize + 1];
+    let mut state_content_ids = vec![luanti_core::ContentId(0); BlockState::MAX_STATE as usize + 1];
     let mut next_id: u32 = CONTENT_ID_OFFSET as u32;
 
     // each kinds default state goes first, so the first state to claim a new signature also claims the block name
@@ -915,7 +924,7 @@ pub async fn get_node_def_command(
             content_features.push((id, feature));
             id
         };
-        state_content_ids[raw_id as usize] = content_id;
+        state_content_ids[raw_id as usize] = luanti_core::ContentId(content_id);
     }
     assert!(
         next_id <= u16::MAX as u32,
@@ -1026,7 +1035,7 @@ pub fn generate_contentfeature(
     block: BlockKind,
     mc_name: &str,
     variant_key: &str,
-    texture_pack_res: u16,
+    texture_pack_res: crate::settings::TextureResolution,
     media_state: &MediaState,
 ) -> ContentFeatures {
     let mut animation = TileAnimationParams::None;
@@ -1041,8 +1050,8 @@ pub fn generate_contentfeature(
     .contains(&block)
     {
         animation = TileAnimationParams::VerticalFrames {
-            aspect_w: texture_pack_res,
-            aspect_h: texture_pack_res,
+            aspect_w: texture_pack_res.pixels(),
+            aspect_h: texture_pack_res.pixels(),
             length: 2.0,
         }
     }
@@ -1204,7 +1213,7 @@ pub fn generate_contentfeature(
 fn generate_liquid_feature(
     kind: BlockKind,
     state: BlockState,
-    texture_pack_res: u16,
+    texture_pack_res: crate::settings::TextureResolution,
 ) -> (String, ContentFeatures) {
     let is_water = kind == BlockKind::Water;
     let base = if is_water { "water" } else { "lava" };
@@ -1224,8 +1233,8 @@ fn generate_liquid_feature(
     };
 
     let animation = TileAnimationParams::VerticalFrames {
-        aspect_w: texture_pack_res,
-        aspect_h: texture_pack_res,
+        aspect_w: texture_pack_res.pixels(),
+        aspect_h: texture_pack_res.pixels(),
         length: 2.0,
     };
     let tile = |name: &str| TileDef {

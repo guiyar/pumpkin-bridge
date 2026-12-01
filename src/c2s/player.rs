@@ -34,9 +34,10 @@ pub async fn playerpos(
     // x handedness needs conversion
     let mc_yaw = utils::mirror_yaw(yaw);
     let _ = mc_client.set_direction(mc_yaw, pitch);
-    player_state.client_rotation = (yaw, pitch);
+    player_state.client_rotation = state::player::LuantiRotation { yaw, pitch };
     // all coordinates from/to the minetest client are *10 on the wire
-    player_state.mt_clientside_pos = (position.x / 10.0, position.y / 10.0, position.z / 10.0);
+    player_state.mt_clientside_pos =
+        state::player::LuantiWirePosition::from_packet(position).nodes();
 
     // keys_pressed:
     // https://github.com/minetest/minetest/blob/e734b3f0d8055ff3ae710f3632726a711603bf84/src/player.cpp#L217
@@ -203,7 +204,10 @@ fn object_interact(
         warn!("Client sent unsupported object interaction: {:?}", action);
         return;
     }
-    let Some(&mc_id) = entity_state.entity_id_map.get_by_right(&object_id) else {
+    let Some(&mc_id) = entity_state
+        .entity_id_map
+        .get_by_right(&state::entities::LuantiObjectId::from_packet(object_id))
+    else {
         warn!(
             "Client tried to interact with unknown object id {}",
             object_id

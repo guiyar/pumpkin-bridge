@@ -6,7 +6,7 @@ use std::collections::HashMap;
 #[derive(Clone)]
 pub struct EntityState {
     // 32 bit server-side ID <-> 16 bit client-side ID
-    pub entity_id_map: BiMap<MinecraftEntityId, u16>,
+    pub entity_id_map: BiMap<MinecraftEntityId, LuantiObjectId>,
     // allocatable (free) ID ranges on the client
     // adjacent free ranges are joined on entity removal, range is inclusive on both sides
     // adding a entity will pick the lowest ID of the smallest range to prevent fragmentation
@@ -40,3 +40,15 @@ impl Default for EntityState {
 // we do get pitch in the ECS (one field: body for non-swiveling entities, otherwise head pitch)
 #[derive(Component, Clone, Copy, Debug)]
 pub struct HeadYaw(pub f32);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct LuantiObjectId(u16);
+
+impl LuantiObjectId {
+    pub const fn from_packet(id: u16) -> Self {
+        Self(id)
+    }
+    pub const fn into_packet(self) -> u16 {
+        self.0
+    }
+}

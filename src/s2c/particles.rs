@@ -556,7 +556,7 @@ pub async fn sync_block_spawner(
     let wanted = spawner_def_for_block(kind);
     if current
         .as_ref()
-        .is_some_and(|(cur_idx, _)| Some(*cur_idx) == wanted)
+        .is_some_and(|spawner| Some(spawner.definition) == wanted)
     {
         return;
     }
@@ -564,10 +564,10 @@ pub async fn sync_block_spawner(
         return;
     }
 
-    if let Some((_, ids)) = particle_spawners.remove(&pos) {
-        for id in ids {
+    if let Some(spawner) = particle_spawners.remove(&pos) {
+        for id in spawner.emissions {
             let _ = conn.send(ToClientCommand::DeleteParticlespawner(Box::new(
-                server_to_client::DeleteParticlespawnerSpec { server_id: id },
+                server_to_client::DeleteParticlespawnerSpec { server_id: id.0 },
             )));
         }
     }
@@ -625,7 +625,11 @@ fn ranged_f32(min: f32, max: f32) -> TweenedParameter<RangedParameter<f32>> {
     }
 }
 
-fn build_spawner(emission: &Emission, center: v3f, id: u32) -> AddParticlespawnerCommand {
+fn build_spawner(
+    emission: &Emission,
+    center: v3f,
+    id: state::ParticleSpawnerId,
+) -> AddParticlespawnerCommand {
     // single textures get written to base.texture, multiple to texpool so luanti picks at random
     let (texture_string, texpool) = match emission.textures {
         [single] => (String::from(*single), Vec::new()),
@@ -668,7 +672,7 @@ fn build_spawner(emission: &Emission, center: v3f, id: u32) -> AddParticlespawne
         exptime: fixed_f32(emission.exptime),
         size: fixed_f32(emission.size),
         bounce: fixed_f32(0.0),
-        server_id: id,
+        server_id: id.0,
         attached_id: 0,
     }
 }

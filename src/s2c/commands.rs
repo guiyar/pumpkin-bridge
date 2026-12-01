@@ -75,9 +75,7 @@ pub async fn process(
             }
             // these two are misleading. SetDefaultSpawnPosition sets the on-death respawn position,
             // Respawn (re)*SPAWNS* the player in a dimension and is not only sent on death!
-            ClientboundGamePacket::SetDefaultSpawnPosition(setspawn_packet) => {
-                s2c::player::set_spawn(&setspawn_packet, &mut proxy_state.player).await
-            }
+            ClientboundGamePacket::SetDefaultSpawnPosition(_) => (),
             ClientboundGamePacket::Respawn(respawn_packet) => {
                 s2c::player::update_dimension(
                     &respawn_packet,

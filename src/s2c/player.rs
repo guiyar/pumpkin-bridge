@@ -11,7 +11,6 @@ use crate::utils;
 use azalea::entity::MobEffectData;
 use state::world::Dimensions;
 
-use azalea::BlockPos;
 use azalea::registry::builtin::MobEffect;
 use glam::Vec3 as v3f;
 use log::*;
@@ -24,9 +23,8 @@ use azalea::Client;
 use azalea::player::PlayerInfo;
 
 use azalea::protocol::packets::game::{
-    c_respawn::ClientboundRespawn,
-    c_set_default_spawn_position::ClientboundSetDefaultSpawnPosition,
-    c_set_experience::ClientboundSetExperience, c_set_health::ClientboundSetHealth,
+    c_respawn::ClientboundRespawn, c_set_experience::ClientboundSetExperience,
+    c_set_health::ClientboundSetHealth,
 };
 
 use azalea::protocol::packets::common::CommonPlayerSpawnInfo;
@@ -79,20 +77,6 @@ pub async fn update_dimension(
         s2c::world::reset_world(conn, light_cache, particle_spawners).await;
     }
     player_state.current_dimension = new_dimension;
-}
-
-pub async fn set_spawn(
-    source_packet: &ClientboundSetDefaultSpawnPosition,
-    player_state: &mut state::PlayerState,
-) {
-    let ClientboundSetDefaultSpawnPosition { global_pos, .. } = source_packet;
-    let BlockPos { x, y, z } = global_pos.pos;
-    // Stored mirrored to Luantis coordinate frame, as respawn_pos is only
-    // ever used to send it to Luanti
-    let dest_x = utils::mirror_pos(x as f32);
-    let dest_y = utils::align_pos(y as f32);
-    let dest_z = utils::align_pos(z as f32);
-    player_state.respawn_pos = (dest_x, dest_y, dest_z);
 }
 
 pub async fn add_player(
@@ -157,7 +141,7 @@ pub async fn edit_healthbar(mode: HeartDisplay, num: u32, conn: &LuantiConnectio
     if !heart_texture.is_empty() {
         let set_bar_texture =
             ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-                server_id: s2c::defs::HEALTHBAR_ID,
+                server_id: s2c::defs::HEALTHBAR_ID.into_packet(),
                 stat: server_to_client::HudStat::Text(String::from(heart_texture)),
             }));
         let _ = conn.send(set_bar_texture);
@@ -165,7 +149,7 @@ pub async fn edit_healthbar(mode: HeartDisplay, num: u32, conn: &LuantiConnectio
     if num < 21 {
         let set_bar_number =
             ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-                server_id: s2c::defs::HEALTHBAR_ID,
+                server_id: s2c::defs::HEALTHBAR_ID.into_packet(),
                 stat: server_to_client::HudStat::Number(num),
             }));
         let _ = conn.send(set_bar_number);
@@ -181,7 +165,7 @@ pub async fn edit_foodbar(mode: FoodDisplay, num: u32, conn: &LuantiConnection) 
     if !food_texture.is_empty() {
         let set_bar_texture =
             ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-                server_id: s2c::defs::FOODBAR_ID,
+                server_id: s2c::defs::FOODBAR_ID.into_packet(),
                 stat: server_to_client::HudStat::Text(String::from(food_texture)),
             }));
         let _ = conn.send(set_bar_texture);
@@ -189,7 +173,7 @@ pub async fn edit_foodbar(mode: FoodDisplay, num: u32, conn: &LuantiConnection) 
     if num < 21 {
         let set_bar_number =
             ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-                server_id: s2c::defs::FOODBAR_ID,
+                server_id: s2c::defs::FOODBAR_ID.into_packet(),
                 stat: server_to_client::HudStat::Number(num),
             }));
         let _ = conn.send(set_bar_number);
@@ -211,14 +195,14 @@ pub async fn edit_airbar(num: u32, conn: &LuantiConnection, prev_num: u32) {
     };
     let set_bar_number: ToClientCommand =
         ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-            server_id: s2c::defs::AIRBAR_ID,
+            server_id: s2c::defs::AIRBAR_ID.into_packet(),
             stat: server_to_client::HudStat::Number(number),
         }));
     if item != p_item {
         // item count only needs to get updated every other change
         let set_bar_item: ToClientCommand =
             ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-                server_id: s2c::defs::AIRBAR_ID,
+                server_id: s2c::defs::AIRBAR_ID.into_packet(),
                 stat: server_to_client::HudStat::Item(item),
             }));
         let _ = conn.send(set_bar_item);
@@ -248,7 +232,7 @@ pub async fn set_experience(
         };
         let set_bar_texture =
             ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-                server_id: s2c::defs::XPBAR_ID,
+                server_id: s2c::defs::XPBAR_ID.into_packet(),
                 stat: server_to_client::HudStat::Text(texture),
             }));
         let _ = conn.send(set_bar_texture);
@@ -263,7 +247,7 @@ pub async fn set_experience(
         };
         let set_level_text =
             ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-                server_id: s2c::defs::XPLEVEL_ID,
+                server_id: s2c::defs::XPLEVEL_ID.into_packet(),
                 stat: server_to_client::HudStat::Text(text),
             }));
         let _ = conn.send(set_level_text);
@@ -324,7 +308,7 @@ pub async fn update_effects(
     }
     trace!("New effect texture: {}", combined_texture);
     let upd_texture = ToClientCommand::Hudchange(Box::new(server_to_client::HudchangeCommand {
-        server_id: s2c::defs::EFFECTS_ID,
+        server_id: s2c::defs::EFFECTS_ID.into_packet(),
         stat: server_to_client::HudStat::Text(combined_texture),
     }));
     let _ = luanti_conn.send(upd_texture);
@@ -388,11 +372,9 @@ pub fn authoritative_position(
         }
     }
     Some(server_to_client::MovePlayerSpec {
-        pos: v3f::new(
-            utils::mirror_pos(position.x as f32),
-            utils::align_pos(position.y as f32),
-            utils::align_pos(position.z as f32),
-        ) * 10.0,
+        pos: state::player::LuantiNodePosition::from_minecraft(position)
+            .wire()
+            .into_packet(),
         pitch,
         yaw: utils::mirror_yaw(yaw),
     })
@@ -403,8 +385,11 @@ pub fn release_position(
     conn: &LuantiConnection,
     player: &mut state::PlayerState,
 ) -> anyhow::Result<()> {
-    player.mt_clientside_pos = (position.pos / 10.0).into();
-    player.client_rotation = (position.yaw, position.pitch);
+    player.mt_clientside_pos = state::player::LuantiWirePosition::from_packet(position.pos).nodes();
+    player.client_rotation = state::player::LuantiRotation {
+        yaw: position.yaw,
+        pitch: position.pitch,
+    };
     conn.send(ToClientCommand::MovePlayer(Box::new(position)))?;
     conn.send(s2c::defs::get_movementspec(player.mt_max_speed))
 }
@@ -418,32 +403,29 @@ pub async fn sync_client_pos(
     let Ok(vec_serverpos) = mc_client.position() else {
         return;
     };
-    let serverpos = (
-        utils::mirror_pos(vec_serverpos.x as f32),
-        utils::align_pos(vec_serverpos.y as f32),
-        utils::align_pos(vec_serverpos.z as f32),
-    );
-    let clientpos = player_state.mt_clientside_pos;
+    let server_position = state::player::LuantiNodePosition::from_minecraft(vec_serverpos);
+    let serverpos = server_position.components();
+    let clientpos = player_state.mt_clientside_pos.components();
     // we count height as half, otherwise jumping is noticeably broken
     let x_y_euclid_diff: f32 = {
-        ((serverpos.0 - clientpos.0).abs().powi(2) + (serverpos.2 - clientpos.2).abs().powi(2))
+        ((serverpos.x - clientpos.x).abs().powi(2) + (serverpos.z - clientpos.z).abs().powi(2))
             .sqrt()
     };
     let distance =
-        { (x_y_euclid_diff.powi(2) + ((serverpos.1 - clientpos.1).abs() / 2.0).powi(2)).sqrt() };
+        { (x_y_euclid_diff.powi(2) + ((serverpos.y - clientpos.y).abs() / 2.0).powi(2)).sqrt() };
 
-    let wire_pos = v3f::from(serverpos) * 10.0;
+    let wire_pos = server_position.wire();
     if distance > settings::POS_DIFF_TOLERANCE
         && state::world::required_blocks(wire_pos).is_some_and(|blocks| terrain.ready(&blocks))
     {
         trace!("Re-Syncing Player Position: {} difference", distance);
         let setpos_packet =
             ToClientCommand::MovePlayer(Box::new(server_to_client::MovePlayerSpec {
-                pos: wire_pos,
-                pitch: player_state.client_rotation.1,
-                yaw: player_state.client_rotation.0,
+                pos: wire_pos.into_packet(),
+                pitch: player_state.client_rotation.pitch,
+                yaw: player_state.client_rotation.yaw,
             }));
         let _ = conn.send(setpos_packet);
-        player_state.mt_clientside_pos = serverpos;
+        player_state.mt_clientside_pos = server_position;
     }
 }

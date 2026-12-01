@@ -73,7 +73,16 @@ pub const HS_NAMES: [&str; 26] = [
 // How many layers deep we recurse into the assets when building the announcement
 pub const TEXTURE_MAX_RECURSION: u8 = 6;
 
-pub fn texture_resolution(settings: &config::Config) -> anyhow::Result<u16> {
+#[derive(Clone, Copy)]
+pub struct TextureResolution(u16);
+
+impl TextureResolution {
+    pub fn pixels(self) -> u16 {
+        self.0
+    }
+}
+
+pub fn texture_resolution(settings: &config::Config) -> anyhow::Result<TextureResolution> {
     use anyhow::Context;
     let value = settings
         .get_int("media.texture_pack_res")
@@ -81,6 +90,7 @@ pub fn texture_resolution(settings: &config::Config) -> anyhow::Result<u16> {
     u16::try_from(value)
         .ok()
         .filter(|value| *value != 0)
+        .map(TextureResolution)
         .context("media.texture_pack_res must be in 1..=65535")
 }
 

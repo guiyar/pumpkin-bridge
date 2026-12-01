@@ -47,7 +47,10 @@ pub fn build_node_array(
     let mut state: BlockState;
     for state_arr_i in 0..4096 {
         state = state_arr[state_arr_i];
-        let light = (sky_levels[state_arr_i], block_levels[state_arr_i]);
+        let light = state::LightLevels {
+            sky: sky_levels[state_arr_i],
+            block: block_levels[state_arr_i],
+        };
         let node = utils::state_to_node(state, cave_air_glow, light, media_state);
         // minecraft and luanti disagree on x handedness
         // the node order within each x-row has to be reversed
@@ -61,9 +64,7 @@ pub fn build_node_array(
 }
 
 pub async fn initialize_16node_chunk(
-    x_pos: i16,
-    y_pos: i16,
-    z_pos: i16,
+    section: state::MinecraftSectionPos,
     conn: &LuantiConnection,
     state_arr: [BlockState; 4096],
     cave_air_glow: bool,
@@ -73,6 +74,11 @@ pub async fn initialize_16node_chunk(
     media_state: &state::MediaState,
     particle_spawners: &mut state::ParticleSpawnerState,
 ) {
+    let state::MinecraftSectionPos {
+        x: x_pos,
+        y: y_pos,
+        z: z_pos,
+    } = section;
     let Some(wire_pos) = state::world::checked_mapblock(x_pos.into(), y_pos.into(), z_pos.into())
     else {
         return;
@@ -100,16 +106,19 @@ pub async fn initialize_16node_chunk(
     // light data gets cached for later block updates
     let (sky, block) = match (sky_levels, block_levels) {
         (Some(sky), Some(block)) => {
-            light_cache.store(x_pos, y_pos, z_pos, *sky, *block);
+            light_cache.store(section, *sky, *block);
             (*sky, *block)
         }
-        _ => light_cache.get_section(x_pos, y_pos, z_pos),
+        _ => {
+            let light = light_cache.get_section(section);
+            (light.sky, light.block)
+        }
     };
 
     let nodes = build_node_array(state_arr, cave_air_glow, &sky, &block, media_state);
 
     let addblockcommand = ToClientCommand::Blockdata(Box::new(server_to_client::BlockdataSpec {
-        pos: wire_pos,
+        pos: wire_pos.into_packet(),
         block: TransferrableMapBlock {
             is_underground: (y_pos <= 4), // below 64, likely?
             day_night_differs: y_pos > 4,
@@ -158,13 +167,18 @@ pub async fn reset_world(
         param1: 0,
         param2: 0,
     }; 4096];
-    for (x_pos, y_pos, z_pos) in positions {
+    for state::MinecraftSectionPos {
+        x: x_pos,
+        y: y_pos,
+        z: z_pos,
+    } in positions
+    {
         let Some(pos) = state::world::checked_mapblock(x_pos.into(), y_pos.into(), z_pos.into())
         else {
             continue;
         };
         let unloadcommand = ToClientCommand::Blockdata(Box::new(server_to_client::BlockdataSpec {
-            pos,
+            pos: pos.into_packet(),
             block: TransferrableMapBlock {
                 is_underground: false,
                 day_night_differs: false,
@@ -186,7 +200,7 @@ pub async fn reset_world(
     for id in particle_spawners.take_all() {
         if conn
             .send(ToClientCommand::DeleteParticlespawner(Box::new(
-                server_to_client::DeleteParticlespawnerSpec { server_id: id },
+                server_to_client::DeleteParticlespawnerSpec { server_id: id.0 },
             )))
             .is_err()
         {
@@ -366,9 +380,11 @@ pub async fn send_level_chunk(
             }
         }
         initialize_16node_chunk(
-            *chunk_x_pos as i16,
-            chunk_y_pos,
-            *chunk_z_pos as i16,
+            state::MinecraftSectionPos {
+                x: *chunk_x_pos as i16,
+                y: chunk_y_pos,
+                z: *chunk_z_pos as i16,
+            },
             luanti_conn,
             nodearr,
             is_nether,
@@ -440,9 +456,11 @@ pub async fn section_block_update(
     }
     // this packet has no light data, so send cached values
     initialize_16node_chunk(
-        section_pos.x as i16,
-        section_pos.y as i16,
-        section_pos.z as i16,
+        state::MinecraftSectionPos {
+            x: section_pos.x as i16,
+            y: section_pos.y as i16,
+            z: section_pos.z as i16,
+        },
         conn,
         nodearr,
         player_state.current_dimension == Dimensions::Nether,
@@ -466,12 +484,12 @@ pub async fn set_time(
     } = source_packet;
 
     if let Some(clock) = clock_updates.get(&WorldClock::Overworld) {
-        time_state.clock_total = clock.total_ticks;
-        time_state.anchor_game_time = *game_time;
+        time_state.clock_total = state::WorldClockTicks(clock.total_ticks);
+        time_state.anchor_game_time = state::GameTicks(*game_time);
     }
 
-    let elapsed = game_time.saturating_sub(time_state.anchor_game_time);
-    let phase = (time_state.clock_total + elapsed) % 24000;
+    let elapsed = game_time.saturating_sub(time_state.anchor_game_time.0);
+    let phase = (time_state.clock_total.0 + elapsed) % 24000;
 
     // Minecraft: 0 = sunrise, 6000 = noon, 12000 = sunset, 18000 = midnight
     // Luanti   : 0 = midnight, 6000 = sunrise, 12000 = noon, 18000 = sunset
@@ -562,29 +580,29 @@ pub async fn light_update(
     let num_sections = section_light.sky.len();
 
     // ignore/keep sections missing in both masks
-    let mut resolved: Vec<Option<([u8; 4096], [u8; 4096])>> = Vec::with_capacity(num_sections);
+    let mut resolved: Vec<Option<state::SectionLighting>> = Vec::with_capacity(num_sections);
     for i in 0..num_sections {
         let touched = section_light.sky_touched[i] || section_light.block_touched[i];
         if !touched {
             resolved.push(None);
             continue;
         }
-        let cached = light_cache.get_section(
-            *chunk_x_pos as i16,
-            section_light.base_chunk_y + i as i16,
-            *chunk_z_pos as i16,
-        );
+        let cached = light_cache.get_section(state::MinecraftSectionPos {
+            x: *chunk_x_pos as i16,
+            y: section_light.base_chunk_y + i as i16,
+            z: *chunk_z_pos as i16,
+        });
         let sky = if section_light.sky_touched[i] {
             section_light.sky[i]
         } else {
-            cached.0
+            cached.sky
         };
         let block = if section_light.block_touched[i] {
             section_light.block[i]
         } else {
-            cached.1
+            cached.block
         };
-        resolved.push(Some((sky, block)));
+        resolved.push(Some(state::SectionLighting { sky, block }));
     }
 
     // collect block states
@@ -625,13 +643,15 @@ pub async fn light_update(
     }
 
     for (section_index, nodearr) in section_nodes {
-        let Some((sky, block)) = &resolved[section_index] else {
+        let Some(state::SectionLighting { sky, block }) = &resolved[section_index] else {
             continue;
         };
         initialize_16node_chunk(
-            *chunk_x_pos as i16,
-            section_light.base_chunk_y + section_index as i16,
-            *chunk_z_pos as i16,
+            state::MinecraftSectionPos {
+                x: *chunk_x_pos as i16,
+                y: section_light.base_chunk_y + section_index as i16,
+                z: *chunk_z_pos as i16,
+            },
             conn,
             nodearr,
             is_nether,
@@ -646,7 +666,7 @@ pub async fn light_update(
 }
 
 pub async fn resend_destination(
-    required: &[v3i16],
+    required: &[state::world::LuantiMapBlockPos],
     conn: &LuantiConnection,
     client: &Client,
     proxy: &mut state::ProxyState,
@@ -658,6 +678,7 @@ pub async fn resend_destination(
         if !proxy.light.delivery.needs_send(wire) {
             continue;
         }
+        let wire = wire.into_packet();
         let x = -i32::from(wire.x) - 1;
         let y = i32::from(wire.y);
         let z = i32::from(wire.z);
@@ -677,9 +698,11 @@ pub async fn resend_destination(
             })
         };
         initialize_16node_chunk(
-            x as i16,
-            wire.y,
-            wire.z,
+            state::MinecraftSectionPos {
+                x: x as i16,
+                y: wire.y,
+                z: wire.z,
+            },
             conn,
             nodes,
             proxy.player.current_dimension == Dimensions::Nether,

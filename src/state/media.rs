@@ -13,5 +13,5 @@ pub struct MediaState {
     // maps "minecraft:block" -> light/waving/climbable/transparency metadata
     pub block_info: HashMap<String, BlockInfo>,
     // BlockState id -> Luanti content id used by utils::state_to_node
-    pub state_content_ids: Vec<u16>,
+    pub state_content_ids: Vec<luanti_core::ContentId>,
 }
