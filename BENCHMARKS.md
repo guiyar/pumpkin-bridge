@@ -205,3 +205,26 @@ nix develop --command python3 scripts/local-test.py benchmark \
 
 The retained run is in `/tmp/pumpkinbridge-vagshvx8`. See `process.csv` for
 RSS, `bridge.log` for the resource samples, and `runtime.log` for fixture timing.
+
+### Resumable full-column streaming
+
+With commit `41299a4`, the same fixture completed all 18 waypoints and
+received 16,089 distinct MapBlocks without an acknowledgement stall.
+
+| Metric | Packed cache | Packed cache with streaming window |
+| --- | ---: | ---: |
+| First MapBlock from ClientReady | 124.7 ms | 334.1 ms |
+| Initial 3 × 3 footprint | 5.19 s | 6.36 s |
+| Peak sampled bridge event queue | 68 | 139 |
+| Peak traversal RSS | 205,742,080 bytes | 204,849,152 bytes |
+| RSS during ten post-disconnect samples | 204,636,160 bytes | 203,726,848 bytes |
+| Upper bound on session cleanup time | 1.05 s | 1.02 s |
+
+Each column ran once. The window run loaded its initial footprint more
+slowly and sampled a larger upstream queue. These data do not separate
+scheduling cost from run-to-run variation. Control latency and the peak
+number of outstanding MapBlocks were not sampled. The 256-credit window
+covers full-column streaming and destination resends. Incremental light
+updates and dimension reset sends still use their existing paths.
+
+The retained window run is in `/tmp/pumpkinbridge-v2i02456`.
