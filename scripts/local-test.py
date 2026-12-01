@@ -456,12 +456,14 @@ enabled = false
     bridge_environment = {**environment, "RUST_LOG": os.environ.get("RUST_LOG", "bridgetest=debug")}
     if args.mode == "traversal":
         bridge_environment["RUST_LOG"] += ",azalea_world::chunk::partial=debug"
+    if args.mode == "dimension":
+        bridge_environment["PUMPKINBRIDGE_RUNTIME_TRACE"] = "dimension-fixture"
     if args.mode == "benchmark":
         bridge_environment["RUST_LOG"] = "info"
         bridge_environment["PUMPKINBRIDGE_RUNTIME_TRACE"] = str(directory / "runtime.csv")
     with contextlib.ExitStack() as stack:
         pumpkin = start(stack, "pumpkin", ["pumpkin"], directory, environment,
-                        stdin=subprocess.PIPE if args.mode in ("inventory", "traversal", "benchmark", "sessions") else subprocess.DEVNULL)
+                        stdin=subprocess.PIPE if args.mode in ("inventory", "traversal", "benchmark", "sessions", "dimension") else subprocess.DEVNULL)
 
         def ready():
             try:
@@ -549,11 +551,32 @@ enabled = false
         print("Stock Luanti reached ClientReady and acknowledged a MapBlock", flush=True)
         if args.mode == "traversal":
             verify_traversal(pumpkin, bridge, client, directory, args.timeout)
+        if args.mode == "dimension":
+            marker = "Released player position after terrain acknowledgement"
+
+            def ready_to_switch():
+                log = bridge_log.read_text(errors="replace")
+                sizes = map(int, re.findall(r"Resource sample: .*light_sections=(\d+)", log))
+                return marker in log and any(size > 256 for size in sizes)
+
+            wait_for(client, args.timeout, ready_to_switch, "more than one window of initial terrain")
+            pumpkin.stdin.write(b"execute in minecraft:the_nether run tp BridgeSmoke 0.5 128 0.5 0 0\n")
+            pumpkin.stdin.flush()
+
+            def dimension_ready():
+                log = bridge_log.read_text(errors="replace")
+                counts = map(int, re.findall(r"Unloading (\d+) mapblocks for dimension change", log))
+                return (log.count(marker) >= 2
+                        and "Client changed dimension: minecraft:the_nether" in log
+                        and any(count > 256 for count in counts))
+
+            wait_for(client, args.timeout, dimension_ready, "Nether terrain after a multi-window reset")
+            print("Stock Luanti acknowledged a multi-window reset and arrived in the Nether", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory", "benchmark", "sessions"])
+    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory", "benchmark", "sessions", "dimension"])
     parser.add_argument("--bridge", default="pumpkinbridge")
     parser.add_argument("--inventory-fixture", type=Path, help="Use an existing Cargo test executable")
     parser.add_argument("--minecraft-port", type=int, default=0)

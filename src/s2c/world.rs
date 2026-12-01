@@ -158,11 +158,11 @@ pub async fn initialize_16node_chunk(
 }
 
 // for switching dimensions
-pub async fn reset_world(
+pub fn prepare_reset(
     conn: &LuantiConnection,
     light_cache: &mut state::LightCache,
     particle_spawners: &mut state::ParticleSpawnerState,
-) {
+) -> std::vec::IntoIter<state::LuantiMapBlockPos> {
     light_cache.delivery.reset();
     light_cache.clear();
     let positions = light_cache.delivery.take_resident();
@@ -170,32 +170,6 @@ pub async fn reset_world(
         "Unloading {} mapblocks for dimension change",
         positions.len()
     );
-    let ignore_nodes = [MapNode {
-        content_id: ContentId::IGNORE,
-        param1: 0,
-        param2: 0,
-    }; 4096];
-    for pos in positions {
-        let unloadcommand = ToClientCommand::Blockdata(Box::new(server_to_client::BlockdataSpec {
-            pos: pos.into_packet(),
-            block: TransferrableMapBlock {
-                is_underground: false,
-                day_night_differs: false,
-                generated: false,
-                lighting_complete: Some(u16::MAX),
-                nodes: MapNodesBulk {
-                    nodes: ignore_nodes,
-                },
-                node_metadata: NodeMetadataList { metadata: vec![] },
-            },
-            network_specific_version: 2,
-        }));
-        if conn.send(unloadcommand).is_err() {
-            return;
-        }
-        light_cache.delivery.sent(pos, false);
-    }
-
     for id in particle_spawners.take_all() {
         if conn
             .send(ToClientCommand::DeleteParticlespawner(Box::new(
@@ -203,8 +177,38 @@ pub async fn reset_world(
             )))
             .is_err()
         {
-            return;
+            break;
         }
+    }
+    positions.into_iter()
+}
+
+pub fn send_reset_block(
+    pos: state::LuantiMapBlockPos,
+    conn: &LuantiConnection,
+    light_cache: &mut state::LightCache,
+) {
+    let ignore_nodes = [MapNode {
+        content_id: ContentId::IGNORE,
+        param1: 0,
+        param2: 0,
+    }; 4096];
+    let unloadcommand = ToClientCommand::Blockdata(Box::new(server_to_client::BlockdataSpec {
+        pos: pos.into_packet(),
+        block: TransferrableMapBlock {
+            is_underground: false,
+            day_night_differs: false,
+            generated: false,
+            lighting_complete: Some(u16::MAX),
+            nodes: MapNodesBulk {
+                nodes: ignore_nodes,
+            },
+            node_metadata: NodeMetadataList { metadata: vec![] },
+        },
+        network_specific_version: 2,
+    }));
+    if conn.send(unloadcommand).is_ok() {
+        light_cache.delivery.sent(pos, false);
     }
 }
 
@@ -551,27 +555,29 @@ pub async fn blockupdate(
     .await;
 }
 
-pub async fn light_update(
+pub struct PendingLight {
+    sections: std::vec::IntoIter<(usize, [BlockState; 4096])>,
+    resolved: Vec<Option<state::SectionLighting>>,
+    base_y: i16,
+    x: i16,
+    z: i16,
+    is_nether: bool,
+}
+
+pub fn prepare_light_update(
     packet: &ClientboundLightUpdate,
-    conn: &mut LuantiConnection,
-    player_state: &state::PlayerState,
     mc_client: &Client,
+    dimension: Dimensions,
     light_cache: &mut state::LightCache,
-    media_state: &state::MediaState,
-    particle_spawners: &mut state::ParticleSpawnerState,
-) {
+) -> Option<PendingLight> {
     let ClientboundLightUpdate {
         x: chunk_x_pos,
         z: chunk_z_pos,
         light_data,
     } = packet;
-    if state::world::checked_mapblock(*chunk_x_pos, 0, *chunk_z_pos).is_none() {
-        return;
-    }
-    let Some(geometry) = ChunkGeometry::current(mc_client) else {
-        return;
-    };
-    let is_nether = player_state.current_dimension == Dimensions::Nether;
+    state::world::checked_mapblock(*chunk_x_pos, 0, *chunk_z_pos)?;
+    let geometry = ChunkGeometry::current(mc_client)?;
+    let is_nether = dimension == Dimensions::Nether;
 
     let section_light = decode_section_light(geometry, light_data);
     let num_sections = section_light.sky.len();
@@ -602,64 +608,71 @@ pub async fn light_update(
         resolved.push(Some(state::SectionLighting { sky, block }));
     }
 
-    // collect block states
-    let mut section_nodes: Vec<(usize, [BlockState; 4096])> = Vec::new();
-    {
-        let Ok(world_lock) = mc_client.world() else {
-            return;
-        };
-        let world = world_lock.read();
-        if !chunk_is_loaded(&world, *chunk_x_pos, *chunk_z_pos) {
-            warn!(
-                "Got S2C LightUpdate for unloaded chunk {}|{}, skipping",
-                chunk_x_pos, chunk_z_pos
-            );
-            return;
-        }
-        for (section_index, r) in resolved.iter().enumerate() {
-            if r.is_none() {
-                continue;
-            }
-            let section_base_y = (section_light.base_chunk_y as i32 + section_index as i32) * 16;
-            let mut nodearr: [BlockState; 4096] = [BlockState::AIR; 4096];
-            for z in 0..16 {
-                for y in 0..16 {
-                    for x in 0..16 {
-                        let block_pos = BlockPos {
-                            x: (*chunk_x_pos * 16) + x as i32,
-                            y: section_base_y + y as i32,
-                            z: (*chunk_z_pos * 16) + z as i32,
-                        };
-                        nodearr[x + (y * 16) + (z * 256)] =
-                            world.get_block_state(block_pos).unwrap_or_default();
-                    }
-                }
-            }
-            section_nodes.push((section_index, nodearr));
-        }
-    }
+    // Snapshot the affected sections before giving the session loop another turn.
+    let world_lock = mc_client.world().ok()?;
+    let chunk = world_lock
+        .read()
+        .chunks
+        .get(&ChunkPos::new(*chunk_x_pos, *chunk_z_pos))?;
+    let chunk = chunk.read();
+    let section_nodes: Vec<_> = resolved
+        .iter()
+        .enumerate()
+        .filter(|(_, lighting)| lighting.is_some())
+        .map(|(index, _)| {
+            let section = chunk.sections.get(index);
+            let nodes = std::array::from_fn(|voxel| {
+                section.map_or(BlockState::AIR, |section| {
+                    section.states.get(ChunkSectionBlockPos {
+                        x: (voxel % 16) as u8,
+                        y: ((voxel / 16) % 16) as u8,
+                        z: (voxel / 256) as u8,
+                    })
+                })
+            });
+            (index, nodes)
+        })
+        .collect();
 
-    for (section_index, nodearr) in section_nodes {
-        let Some(state::SectionLighting { sky, block }) = &resolved[section_index] else {
-            continue;
+    Some(PendingLight {
+        sections: section_nodes.into_iter(),
+        resolved,
+        base_y: section_light.base_chunk_y,
+        x: *chunk_x_pos as i16,
+        z: *chunk_z_pos as i16,
+        is_nether,
+    })
+}
+
+impl PendingLight {
+    pub async fn send_next(
+        &mut self,
+        conn: &LuantiConnection,
+        proxy: &mut state::ProxyState,
+    ) -> bool {
+        let Some((index, nodes)) = self.sections.next() else {
+            return true;
         };
-        initialize_16node_chunk(
-            state::MinecraftSectionPos {
-                x: *chunk_x_pos as i16,
-                y: section_light.base_chunk_y + section_index as i16,
-                z: *chunk_z_pos as i16,
-            },
-            conn,
-            nodearr,
-            is_nether,
-            false,
-            Some(sky),
-            Some(block),
-            light_cache,
-            media_state,
-            particle_spawners,
-        )
-        .await;
+        if let Some(state::SectionLighting { sky, block }) = &self.resolved[index] {
+            initialize_16node_chunk(
+                state::MinecraftSectionPos {
+                    x: self.x,
+                    y: self.base_y + index as i16,
+                    z: self.z,
+                },
+                conn,
+                nodes,
+                self.is_nether,
+                false,
+                Some(sky),
+                Some(block),
+                &mut proxy.light,
+                &proxy.media,
+                &mut proxy.particles,
+            )
+            .await;
+        }
+        self.sections.len() == 0
     }
 }
 

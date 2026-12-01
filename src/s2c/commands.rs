@@ -35,18 +35,7 @@ pub async fn process(
                 s2c::world::chunk_batch_finished(&mut proxy_state.chunk_batch)
             }
             ClientboundGamePacket::LevelChunkWithLight(_) => (), // scheduled by the session loop
-            ClientboundGamePacket::LightUpdate(lightupdate_packet) => {
-                s2c::world::light_update(
-                    &lightupdate_packet,
-                    luanti_conn,
-                    &proxy_state.player,
-                    mc_client,
-                    &mut proxy_state.light,
-                    &proxy_state.media,
-                    &mut proxy_state.particles,
-                )
-                .await
-            }
+            ClientboundGamePacket::LightUpdate(_) => (),         // scheduled by the session loop
             ClientboundGamePacket::SystemChat(_)
             | ClientboundGamePacket::PlayerChat(_)
             | ClientboundGamePacket::DisguisedChat(_) => (),
@@ -65,16 +54,7 @@ pub async fn process(
             // these two are misleading. SetDefaultSpawnPosition sets the on-death respawn position,
             // Respawn (re)*SPAWNS* the player in a dimension and is not only sent on death!
             ClientboundGamePacket::SetDefaultSpawnPosition(_) => (),
-            ClientboundGamePacket::Respawn(respawn_packet) => {
-                s2c::player::update_dimension(
-                    &respawn_packet,
-                    &mut proxy_state.player,
-                    luanti_conn,
-                    &mut proxy_state.light,
-                    &mut proxy_state.particles,
-                )
-                .await
-            }
+            ClientboundGamePacket::Respawn(_) => (), // scheduled by the session loop
 
             ClientboundGamePacket::KeepAlive(_) => trace!("Got S2C KeepAlive packet, ignoring it."),
             ClientboundGamePacket::AddEntity(addentity_packet) => {
@@ -175,18 +155,7 @@ pub async fn process(
                 .await
             }
 
-            ClientboundGamePacket::SectionBlocksUpdate(sectionupdate_packet) => {
-                s2c::world::section_block_update(
-                    &sectionupdate_packet,
-                    luanti_conn,
-                    &proxy_state.player,
-                    mc_client,
-                    &mut proxy_state.light,
-                    &proxy_state.media,
-                    &mut proxy_state.particles,
-                )
-                .await
-            }
+            ClientboundGamePacket::SectionBlocksUpdate(_) => (), // scheduled by the session loop
             ClientboundGamePacket::Sound(sound_packet) => {
                 s2c::chat::show_sound(&sound_packet, &mut proxy_state.chat)
             }

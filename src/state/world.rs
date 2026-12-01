@@ -339,15 +339,19 @@ mod terrain_tests {
         delivery.reset();
         delivery.sent(block, false);
         delivery.sent(block, true);
-        for _ in 0..2 {
+        assert_eq!(delivery.outstanding(), 3);
+        for remaining in [2, 1] {
             delivery.acknowledge(block);
+            assert_eq!(delivery.outstanding(), remaining);
             assert!(!delivery.ready(&[block]));
         }
         delivery.acknowledge(block);
         assert!(delivery.ready(&[block]));
+        assert_eq!(delivery.outstanding(), 0);
         delivery.invalidate(block);
         delivery.acknowledge(block);
         assert!(!delivery.ready(&[block]));
+        assert_eq!(delivery.outstanding(), 0);
     }
 
     #[test]

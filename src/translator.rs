@@ -5,6 +5,7 @@ use crate::state;
 use crate::state::world::Dimensions;
 use anyhow::{Context, Result};
 use azalea::protocol::address::ServerAddr;
+use azalea::protocol::packets::game::ClientboundGamePacket;
 
 use azalea::world::WorldName;
 use luanti_protocol::LuantiConnection;
@@ -127,13 +128,13 @@ pub async fn client_handler(
     let mut hold = Some(tokio::time::Instant::now() + Duration::from_secs(30));
     let mut target = None;
     let mut awaiting_position = true;
-    let mut pending_chunk: Option<s2c::world::PendingChunk> = None;
+    let mut pending_terrain = None;
     let mut last_ack_progress = tokio::time::Instant::now();
-    use azalea::protocol::packets::game::ClientboundGamePacket;
     loop {
         let window_open =
             proxy_state.light.delivery.outstanding() < state::world::STREAMING_MAPBLOCK_WINDOW;
-        if pending_chunk.is_none() || window_open {
+        let terrain_pending = pending_terrain.is_some();
+        if !terrain_pending || window_open {
             last_ack_progress = tokio::time::Instant::now();
         }
         tokio::select! {
@@ -186,7 +187,7 @@ pub async fn client_handler(
                 }
                 c2s::process(command, luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
-            t = mc_conn.recv(), if pending_chunk.is_none() => {
+            t = mc_conn.recv(), if !terrain_pending => {
                 let Some(event) = t else {
                     info!("Minecraft connection closed");
                     break;
@@ -197,9 +198,19 @@ pub async fn client_handler(
                 }
                 if let azalea::events::Event::Packet(packet) = &event {
                     if let ClientboundGamePacket::LevelChunkWithLight(chunk) = &**packet {
-                        pending_chunk = s2c::world::prepare_level_chunk(
+                        pending_terrain = s2c::world::prepare_level_chunk(
                             chunk, &mc_client, proxy_state.player.current_dimension,
-                        );
+                        ).map(PendingTerrain::Column);
+                        continue;
+                    }
+                    if let ClientboundGamePacket::LightUpdate(packet) = &**packet {
+                        pending_terrain = s2c::world::prepare_light_update(
+                            packet, &mc_client, proxy_state.player.current_dimension, &mut proxy_state.light,
+                        ).map(PendingTerrain::Light);
+                        continue;
+                    }
+                    if matches!(&**packet, ClientboundGamePacket::SectionBlocksUpdate(_)) {
+                        pending_terrain = Some(PendingTerrain::Section(packet.clone()));
                         continue;
                     }
                     if let ClientboundGamePacket::ForgetLevelChunk(packet) = &**packet
@@ -224,6 +235,13 @@ pub async fn client_handler(
                         let _ = mc_client.set_crouching(false);
                         proxy_state.player.keys_pressed = 0;
                         proxy_state.player.is_sneaking = false;
+                        if let ClientboundGamePacket::Respawn(packet) = &**packet
+                            && s2c::player::update_dimension(packet, &mut proxy_state.player)
+                        {
+                            pending_terrain = Some(PendingTerrain::Reset(s2c::world::prepare_reset(
+                                luanti_conn, &mut proxy_state.light, &mut proxy_state.particles,
+                            )));
+                        }
                     }
                 }
                 if matches!(event, azalea::events::Event::Spawn) && awaiting_position && target.is_none() {
@@ -231,14 +249,14 @@ pub async fn client_handler(
                 }
                 s2c::process(event, luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
-            _ = tokio::task::yield_now(), if pending_chunk.is_some() && window_open => {
-                if let Some(chunk) = pending_chunk.as_mut()
-                    && chunk.send_next(luanti_conn, &mut proxy_state).await
+            _ = tokio::task::yield_now(), if terrain_pending && window_open => {
+                if let Some(work) = pending_terrain.as_mut()
+                    && work.send_next(luanti_conn, &mc_client, &mut proxy_state).await
                 {
-                    pending_chunk = None;
+                    pending_terrain = None;
                 }
             },
-            _ = tokio::time::sleep_until(last_ack_progress + Duration::from_secs(15)), if pending_chunk.is_some() && !window_open => {
+            _ = tokio::time::sleep_until(last_ack_progress + Duration::from_secs(15)), if terrain_pending && !window_open => {
                 anyhow::bail!("Luanti terrain acknowledgements stalled");
             },
             _ = stream.next() => {
@@ -258,7 +276,10 @@ pub async fn client_handler(
         if let Some(required) =
             terrain_requirement(hold, target.as_ref(), tokio::time::Instant::now())?
         {
-            if window_open && !proxy_state.light.delivery.ready(&required) {
+            if pending_terrain.is_none()
+                && window_open
+                && !proxy_state.light.delivery.ready(&required)
+            {
                 s2c::world::resend_destination(
                     &required,
                     luanti_conn,
@@ -278,6 +299,48 @@ pub async fn client_handler(
         }
     }
     Ok(())
+}
+
+enum PendingTerrain {
+    Column(s2c::world::PendingChunk),
+    Light(s2c::world::PendingLight),
+    Reset(std::vec::IntoIter<state::LuantiMapBlockPos>),
+    Section(std::sync::Arc<ClientboundGamePacket>),
+}
+
+impl PendingTerrain {
+    async fn send_next(
+        &mut self,
+        conn: &mut LuantiConnection,
+        client: &azalea::Client,
+        proxy: &mut state::ProxyState,
+    ) -> bool {
+        match self {
+            Self::Column(chunk) => chunk.send_next(conn, proxy).await,
+            Self::Light(light) => light.send_next(conn, proxy).await,
+            Self::Reset(positions) => {
+                if let Some(pos) = positions.next() {
+                    s2c::world::send_reset_block(pos, conn, &mut proxy.light);
+                }
+                positions.len() == 0
+            }
+            Self::Section(packet) => {
+                if let ClientboundGamePacket::SectionBlocksUpdate(packet) = &**packet {
+                    s2c::world::section_block_update(
+                        packet,
+                        conn,
+                        &proxy.player,
+                        client,
+                        &mut proxy.light,
+                        &proxy.media,
+                        &mut proxy.particles,
+                    )
+                    .await;
+                }
+                true
+            }
+        }
+    }
 }
 
 const MAX_UPSTREAM_EVENTS: usize = 4096;

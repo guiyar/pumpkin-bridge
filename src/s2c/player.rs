@@ -33,13 +33,10 @@ use std::time::Instant;
 use crate::s2c;
 use s2c::defs::{FoodDisplay, HeartDisplay};
 
-pub async fn update_dimension(
+pub fn update_dimension(
     source_packet: &ClientboundRespawn,
     player_state: &mut state::PlayerState,
-    conn: &LuantiConnection,
-    light_cache: &mut state::LightCache,
-    particle_spawners: &mut state::ParticleSpawnerState,
-) {
+) -> bool {
     let ClientboundRespawn {
         common: player_spawn_info,
         data_to_keep: _,
@@ -67,16 +64,17 @@ pub async fn update_dimension(
         }
     };
     let world_name = azalea::world::WorldName(dimension.clone());
-    if player_state.world_name.as_ref() != Some(&world_name) {
+    let changed = player_state.world_name.as_ref() != Some(&world_name);
+    if changed {
         player_state.world_name = Some(world_name);
         info!(
             "Client changed dimension: {}:{}",
             dimension.namespace(),
             dimension.path()
         );
-        s2c::world::reset_world(conn, light_cache, particle_spawners).await;
     }
     player_state.current_dimension = new_dimension;
+    changed
 }
 
 pub async fn add_player(
