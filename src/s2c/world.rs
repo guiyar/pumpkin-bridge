@@ -33,10 +33,9 @@ use azalea::registry::data::WorldClock;
 use std::io::Cursor;
 
 pub fn build_node_array(
-    state_arr: [BlockState; 4096],
+    state_arr: &[BlockState; 4096],
     cave_air_glow: bool,
-    sky_levels: &[u8; 4096],
-    block_levels: &[u8; 4096],
+    light_at: impl Fn(usize) -> state::LightLevels,
     media_state: &state::MediaState,
 ) -> [MapNode; 4096] {
     let mut nodes: [MapNode; 4096] = [MapNode {
@@ -44,13 +43,8 @@ pub fn build_node_array(
         param1: 0,
         param2: 0,
     }; 4096];
-    let mut state: BlockState;
-    for state_arr_i in 0..4096 {
-        state = state_arr[state_arr_i];
-        let light = state::LightLevels {
-            sky: sky_levels[state_arr_i],
-            block: block_levels[state_arr_i],
-        };
+    for (state_arr_i, &state) in state_arr.iter().enumerate() {
+        let light = light_at(state_arr_i);
         let node = utils::state_to_node(state, cave_air_glow, light, media_state);
         // minecraft and luanti disagree on x handedness
         // the node order within each x-row has to be reversed
@@ -68,6 +62,7 @@ pub async fn initialize_16node_chunk(
     conn: &LuantiConnection,
     state_arr: [BlockState; 4096],
     cave_air_glow: bool,
+    update_spawners: bool,
     sky_levels: Option<&[u8; 4096]>,
     block_levels: Option<&[u8; 4096]>,
     light_cache: &mut state::LightCache,
@@ -104,18 +99,26 @@ pub async fn initialize_16node_chunk(
     );
 
     // light data gets cached for later block updates
-    let (sky, block) = match (sky_levels, block_levels) {
+    let nodes = match (sky_levels, block_levels) {
         (Some(sky), Some(block)) => {
-            light_cache.store(section, *sky, *block);
-            (*sky, *block)
+            light_cache.store(section, sky, block);
+            build_node_array(
+                &state_arr,
+                cave_air_glow,
+                |index| state::LightLevels {
+                    sky: sky[index],
+                    block: block[index],
+                },
+                media_state,
+            )
         }
-        _ => {
-            let light = light_cache.get_section(section);
-            (light.sky, light.block)
-        }
+        _ => build_node_array(
+            &state_arr,
+            cave_air_glow,
+            light_cache.section_levels(section),
+            media_state,
+        ),
     };
-
-    let nodes = build_node_array(state_arr, cave_air_glow, &sky, &block, media_state);
 
     let addblockcommand = ToClientCommand::Blockdata(Box::new(server_to_client::BlockdataSpec {
         pos: wire_pos.into_packet(),
@@ -134,6 +137,10 @@ pub async fn initialize_16node_chunk(
     }
 
     light_cache.delivery.sent(wire_pos, true);
+
+    if !update_spawners {
+        return;
+    }
 
     // update spawners
     for (state_arr_i, state) in state_arr.iter().enumerate() {
@@ -157,7 +164,8 @@ pub async fn reset_world(
     particle_spawners: &mut state::ParticleSpawnerState,
 ) {
     light_cache.delivery.reset();
-    let positions = light_cache.take_positions();
+    light_cache.clear();
+    let positions = light_cache.delivery.take_resident();
     debug!(
         "Unloading {} mapblocks for dimension change",
         positions.len()
@@ -167,16 +175,7 @@ pub async fn reset_world(
         param1: 0,
         param2: 0,
     }; 4096];
-    for state::MinecraftSectionPos {
-        x: x_pos,
-        y: y_pos,
-        z: z_pos,
-    } in positions
-    {
-        let Some(pos) = state::world::checked_mapblock(x_pos.into(), y_pos.into(), z_pos.into())
-        else {
-            continue;
-        };
+    for pos in positions {
         let unloadcommand = ToClientCommand::Blockdata(Box::new(server_to_client::BlockdataSpec {
             pos: pos.into_packet(),
             block: TransferrableMapBlock {
@@ -388,6 +387,7 @@ pub async fn send_level_chunk(
             luanti_conn,
             nodearr,
             is_nether,
+            true,
             Some(&section_light.sky[section_index]),
             Some(&section_light.block[section_index]),
             light_cache,
@@ -430,28 +430,34 @@ pub async fn section_block_update(
             );
             return;
         }
-        for z in 0..16 {
-            for y in 0..16 {
-                for x in 0..16 {
-                    let cs_pos = ChunkSectionBlockPos {
-                        x: x as u8,
-                        y: y as u8,
-                        z: z as u8,
-                    };
-                    let state;
-                    if let Some(bstate) = states.iter().find(|i| i.pos == cs_pos) {
-                        state = bstate.state;
-                    } else {
-                        let block_pos = BlockPos {
-                            x: (section_pos.x * 16) + x as i32,
-                            y: (section_pos.y * 16) + y as i32,
-                            z: (section_pos.z * 16) + z as i32,
-                        };
-                        state = world.get_block_state(block_pos).unwrap_or_default();
-                    }
-                    nodearr[x + (y * 16) + (z * 256)] = state;
-                }
-            }
+        let Some(chunk) = world
+            .chunks
+            .get(&ChunkPos::new(section_pos.x, section_pos.z))
+        else {
+            return;
+        };
+        let min_y = world.chunks.min_y();
+        let Ok(index) = usize::try_from(section_pos.y - min_y.div_euclid(16)) else {
+            return;
+        };
+        let chunk = chunk.read();
+        let Some(section) = chunk.sections.get(index) else {
+            return;
+        };
+        for (index, state) in nodearr.iter_mut().enumerate() {
+            *state = section.states.get(ChunkSectionBlockPos {
+                x: (index % 16) as u8,
+                y: ((index / 16) % 16) as u8,
+                z: (index / 256) as u8,
+            });
+        }
+    }
+    for update in states.iter().rev() {
+        let index = usize::from(update.pos.x)
+            + 16 * usize::from(update.pos.y)
+            + 256 * usize::from(update.pos.z);
+        if let Some(state) = nodearr.get_mut(index) {
+            *state = update.state;
         }
     }
     // this packet has no light data, so send cached values
@@ -464,6 +470,7 @@ pub async fn section_block_update(
         conn,
         nodearr,
         player_state.current_dimension == Dimensions::Nether,
+        true,
         None,
         None,
         light_cache,
@@ -655,6 +662,7 @@ pub async fn light_update(
             conn,
             nodearr,
             is_nether,
+            false,
             Some(sky),
             Some(block),
             light_cache,
@@ -706,6 +714,7 @@ pub async fn resend_destination(
             conn,
             nodes,
             proxy.player.current_dimension == Dimensions::Nether,
+            true,
             None,
             None,
             &mut proxy.light,

@@ -37,46 +37,128 @@ pub struct LightLevels {
     pub block: u8,
 }
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct MinecraftSectionPos {
     pub x: i16,
     pub y: i16,
     pub z: i16,
 }
 
+const MAX_LIGHT_SECTIONS: usize = 8192;
+
+#[derive(Clone)]
+pub(super) enum PackedLight {
+    Uniform(u8),
+    Voxels(Box<[u8; 4096]>),
+}
+
+impl PackedLight {
+    pub(super) fn at(&self, index: usize) -> LightLevels {
+        let byte = match self {
+            Self::Uniform(byte) => *byte,
+            Self::Voxels(bytes) => bytes[index],
+        };
+        LightLevels {
+            sky: byte & 15,
+            block: byte >> 4,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct LightCache {
     pub delivery: TerrainDelivery,
-    sections: std::collections::HashMap<MinecraftSectionPos, SectionLighting>,
+    sections: std::collections::HashMap<MinecraftSectionPos, (u64, PackedLight)>,
+    oldest: std::collections::BTreeSet<(u64, MinecraftSectionPos)>,
+    sequence: u64,
 }
 
 impl LightCache {
-    pub fn store(&mut self, section: MinecraftSectionPos, sky: [u8; 4096], block: [u8; 4096]) {
-        self.sections
-            .insert(section, SectionLighting { sky, block });
+    pub fn store(&mut self, section: MinecraftSectionPos, sky: &[u8; 4096], block: &[u8; 4096]) {
+        self.remove_section(section);
+        if self.sections.len() >= MAX_LIGHT_SECTIONS
+            && let Some((_, oldest)) = self.oldest.first().copied()
+        {
+            self.remove_section(oldest);
+        }
+        let pack = |index: usize| (sky[index] & 15) | ((block[index] & 15) << 4);
+        let first = pack(0);
+        let light = if (1..4096).all(|index| pack(index) == first) {
+            PackedLight::Uniform(first)
+        } else {
+            PackedLight::Voxels(Box::new(std::array::from_fn(pack)))
+        };
+        self.sequence += 1;
+        self.oldest.insert((self.sequence, section));
+        self.sections.insert(section, (self.sequence, light));
     }
 
-    // same indexing as state_array, minecraft X-handedness
-    pub fn get_section(&self, section: MinecraftSectionPos) -> SectionLighting {
-        self.sections
-            .get(&section)
-            .copied()
-            .unwrap_or(SectionLighting {
+    pub fn remove_section(&mut self, section: MinecraftSectionPos) {
+        if let Some((stamp, _)) = self.sections.remove(&section) {
+            self.oldest.remove(&(stamp, section));
+        }
+    }
+
+    pub fn forget_column(&mut self, x: i16, z: i16) {
+        self.sections.retain(|pos, (stamp, _)| {
+            if pos.x == x && pos.z == z {
+                self.oldest.remove(&(*stamp, *pos));
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(super) fn packed_section(&mut self, section: MinecraftSectionPos) -> Option<&PackedLight> {
+        let (stamp, light) = self.sections.get_mut(&section)?;
+        self.oldest.remove(&(*stamp, section));
+        self.sequence += 1;
+        *stamp = self.sequence;
+        self.oldest.insert((*stamp, section));
+        Some(light)
+    }
+
+    pub fn section_levels(
+        &mut self,
+        section: MinecraftSectionPos,
+    ) -> impl Fn(usize) -> LightLevels + '_ {
+        let cached = self.packed_section(section);
+        move |index| {
+            cached.map_or(
+                LightLevels {
+                    sky: UNKNOWN_LIGHT,
+                    block: UNKNOWN_LIGHT,
+                },
+                |light| light.at(index),
+            )
+        }
+    }
+
+    pub fn get_section(&mut self, section: MinecraftSectionPos) -> SectionLighting {
+        let Some(light) = self.packed_section(section) else {
+            return SectionLighting {
                 sky: [UNKNOWN_LIGHT; 4096],
                 block: [UNKNOWN_LIGHT; 4096],
-            })
+            };
+        };
+        SectionLighting {
+            sky: std::array::from_fn(|i| light.at(i).sky),
+            block: std::array::from_fn(|i| light.at(i).block),
+        }
     }
 
     pub fn get_node(&self, x: i32, y: i32, z: i32) -> LightLevels {
+        let fallback = LightLevels {
+            sky: UNKNOWN_LIGHT,
+            block: UNKNOWN_LIGHT,
+        };
         let (Ok(x_section), Ok(y_section), Ok(z_section)) = (
             i16::try_from(x.div_euclid(16)),
             i16::try_from(y.div_euclid(16)),
             i16::try_from(z.div_euclid(16)),
         ) else {
-            return LightLevels {
-                sky: UNKNOWN_LIGHT,
-                block: UNKNOWN_LIGHT,
-            };
+            return fallback;
         };
         let section = MinecraftSectionPos {
             x: x_section,
@@ -86,21 +168,27 @@ impl LightCache {
         let idx = x.rem_euclid(16) as usize
             + (y.rem_euclid(16) as usize) * 16
             + (z.rem_euclid(16) as usize) * 256;
-        match self.sections.get(&section) {
-            Some(light) => LightLevels {
-                sky: light.sky[idx],
-                block: light.block[idx],
-            },
-            None => LightLevels {
-                sky: UNKNOWN_LIGHT,
-                block: UNKNOWN_LIGHT,
-            },
-        }
+        self.sections
+            .get(&section)
+            .map_or(fallback, |(_, light)| light.at(idx))
     }
 
-    // empties the cache, returns positions of every section that was stored
-    pub fn take_positions(&mut self) -> Vec<MinecraftSectionPos> {
-        self.sections.drain().map(|(pos, _)| pos).collect()
+    pub fn usage(&self) -> (usize, usize) {
+        let payload = self
+            .sections
+            .values()
+            .map(|(_, light)| match light {
+                PackedLight::Uniform(_) => 1,
+                PackedLight::Voxels(_) => 4096,
+            })
+            .sum();
+        (self.sections.len(), payload)
+    }
+
+    pub fn clear(&mut self) {
+        self.sections.clear();
+        self.oldest.clear();
+        self.sequence = 0;
     }
 }
 
@@ -112,6 +200,14 @@ impl LuantiMapBlockPos {
         Self(pos)
     }
 
+    pub fn minecraft_section(self) -> MinecraftSectionPos {
+        MinecraftSectionPos {
+            x: !self.0.x,
+            y: self.0.y,
+            z: self.0.z,
+        }
+    }
+
     pub fn into_packet(self) -> glam::I16Vec3 {
         self.0
     }
@@ -120,11 +216,15 @@ impl LuantiMapBlockPos {
 #[derive(Clone, Default)]
 pub struct TerrainDelivery {
     available: std::collections::HashSet<LuantiMapBlockPos>,
+    resident: std::collections::HashSet<LuantiMapBlockPos>,
     pending: std::collections::HashMap<LuantiMapBlockPos, std::collections::VecDeque<bool>>,
 }
 
 impl TerrainDelivery {
     pub fn sent(&mut self, block: LuantiMapBlockPos, terrain: bool) {
+        if terrain {
+            self.resident.insert(block);
+        }
         self.pending.entry(block).or_default().push_back(terrain);
     }
 
@@ -140,10 +240,15 @@ impl TerrainDelivery {
     }
 
     pub fn invalidate(&mut self, block: LuantiMapBlockPos) {
+        self.resident.remove(&block);
         self.available.remove(&block);
         if let Some(queue) = self.pending.get_mut(&block) {
             queue.iter_mut().for_each(|valid| *valid = false);
         }
+    }
+
+    pub fn take_resident(&mut self) -> Vec<LuantiMapBlockPos> {
+        self.resident.drain().collect()
     }
 
     pub fn reset(&mut self) {
@@ -256,3 +361,53 @@ pub struct WorldClockTicks(pub u64);
 
 #[derive(Clone, Copy, Default)]
 pub struct GameTicks(pub u64);
+
+#[cfg(test)]
+mod light_cache_tests {
+    use super::*;
+
+    #[test]
+    fn lru_bound_and_column_eviction_preserve_residency() {
+        let mut cache = LightCache::default();
+        for y in 0..MAX_LIGHT_SECTIONS {
+            cache.store(
+                MinecraftSectionPos {
+                    x: -1,
+                    y: y as i16,
+                    z: 0,
+                },
+                &[3; 4096],
+                &[9; 4096],
+            );
+        }
+        let first = MinecraftSectionPos { x: -1, y: 0, z: 0 };
+        assert_eq!(cache.get_section(first).sky[0], 3);
+        let other = MinecraftSectionPos { x: 1, y: 0, z: 0 };
+        cache.store(other, &[4; 4096], &[7; 4096]);
+        assert_eq!(cache.sections.len(), MAX_LIGHT_SECTIONS);
+        assert!(cache.sections.contains_key(&first));
+        assert!(
+            !cache
+                .sections
+                .contains_key(&MinecraftSectionPos { y: 1, ..first })
+        );
+        let wire = checked_mapblock(-1, 0, 0).unwrap();
+        cache.delivery.sent(wire, true);
+        cache.forget_column(-1, 0);
+        assert_eq!(cache.sections.len(), 1);
+        assert_eq!(cache.delivery.take_resident(), [wire]);
+    }
+
+    #[test]
+    fn packed_light_keeps_channels_and_negative_positions() {
+        let mut cache = LightCache::default();
+        let pos = MinecraftSectionPos { x: -1, y: 0, z: 0 };
+        let mut sky = [0; 4096];
+        sky[15] = 12;
+        cache.store(pos, &sky, &[7; 4096]);
+        let levels = cache.get_node(-1, 0, 0);
+        assert_eq!((levels.sky, levels.block), (12, 7));
+        cache.remove_section(pos);
+        assert_eq!(cache.get_node(-1, 0, 0).sky, UNKNOWN_LIGHT);
+    }
+}

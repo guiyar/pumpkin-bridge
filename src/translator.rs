@@ -37,13 +37,14 @@ pub async fn client_handler(
      * The first few packets (handshake) are outside the main loop, because
      * at this point the minecraft client isn't initialized yet.
      */
-    let (mut mc_client, mut mc_conn, player_name, early_recipes) = tokio::time::timeout(
+    let (mut mc_client, mc_conn, player_name, early_recipes) = tokio::time::timeout(
         Duration::from_secs(120),
         handshake::handshake(luanti_conn, &settings, upstream, session),
     )
     .await
     .context("Session setup timed out")?
     .context("Session setup failed")?;
+    let (mut mc_conn, mut upstream_failure) = relay_events(mc_conn);
     for recipes in &early_recipes {
         s2c::containers::update_recipes(recipes, &mut proxy_state.inventory);
     }
@@ -62,10 +63,13 @@ pub async fn client_handler(
     info!("Awaiting C2S ClientReady");
     let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
-        let command = tokio::time::timeout_at(ready_deadline, luanti_conn.recv())
-            .await
-            .context("Timed out waiting for Luanti ClientReady")?
-            .context("Luanti connection ended before ClientReady")?;
+        let command = tokio::select! {
+            failure = &mut upstream_failure => return Err(relay_failure(failure)),
+            command = tokio::time::timeout_at(ready_deadline, luanti_conn.recv()) => {
+                command.context("Timed out waiting for Luanti ClientReady")?
+                    .context("Luanti connection ended before ClientReady")?
+            }
+        };
         match command {
             ToServerCommand::RequestMedia(packet) => {
                 for bunch in media.response(*packet) {
@@ -118,12 +122,15 @@ pub async fn client_handler(
      */
     let mut stream = IntervalStream::new(tokio::time::interval(Duration::from_millis(50)));
     let mut acknowledged_mapblock = false;
+    let mut resource_sample =
+        std::env::var_os("PUMPKINBRIDGE_RUNTIME_TRACE").map(|_| std::time::Instant::now());
     let mut hold = Some(tokio::time::Instant::now() + Duration::from_secs(30));
     let mut target = None;
     let mut awaiting_position = true;
     use azalea::protocol::packets::game::ClientboundGamePacket;
     loop {
         tokio::select! {
+            failure = &mut upstream_failure => return Err(relay_failure(failure)),
             // recieve data over the LuantiConnection
             t = luanti_conn.recv() => {
                 // Check if the client disconnected
@@ -156,7 +163,11 @@ pub async fn client_handler(
                         for block in &packet.blocks { proxy_state.light.delivery.acknowledge(state::world::LuantiMapBlockPos::from_packet(*block)); }
                     }
                     ToServerCommand::Deletedblocks(packet) => {
-                        for block in &packet.blocks { proxy_state.light.delivery.invalidate(state::world::LuantiMapBlockPos::from_packet(*block)); }
+                        for block in &packet.blocks {
+                            let pos = state::world::LuantiMapBlockPos::from_packet(*block);
+                            proxy_state.light.delivery.invalidate(pos);
+                            proxy_state.light.remove_section(pos.minecraft_section());
+                        }
                     }
                     ToServerCommand::Playerpos(_) | ToServerCommand::Interact(_) | ToServerCommand::Damage(_)
                         if hold.is_some() => continue,
@@ -178,6 +189,8 @@ pub async fn client_handler(
                         && let Some(pos) = state::world::checked_mapblock(packet.pos.x, 0, packet.pos.z)
                     {
                         proxy_state.light.delivery.forget_column(pos.into_packet().x, pos.into_packet().z);
+                        let section = pos.minecraft_section();
+                        proxy_state.light.forget_column(section.x, section.z);
                     }
                     let respawn = matches!(&**packet, ClientboundGamePacket::Respawn(_));
                     let teleport = match &**packet {
@@ -202,6 +215,13 @@ pub async fn client_handler(
                 s2c::process(event, luanti_conn, &mut mc_client, &mut proxy_state).await;
             },
             _ = stream.next() => {
+                if let Some(last) = resource_sample.as_mut()
+                    && last.elapsed() >= Duration::from_secs(1)
+                {
+                    let (sections, payload_bytes) = proxy_state.light.usage();
+                    info!("Resource sample: queue={} light_sections={sections} light_bytes={payload_bytes}", mc_conn.len());
+                    *last = std::time::Instant::now();
+                }
                 if hold.is_none() {
                     s2c::tick(luanti_conn, &mut mc_client, &mut proxy_state).await;
                     c2s::tick(luanti_conn, &mut mc_client, &mut proxy_state).await;
@@ -231,6 +251,51 @@ pub async fn client_handler(
         }
     }
     Ok(())
+}
+
+const MAX_UPSTREAM_EVENTS: usize = 4096;
+
+#[derive(Debug, thiserror::Error)]
+enum UpstreamRelayError {
+    #[error("Minecraft event queue exceeded the session limit ({0} events)")]
+    Overloaded(usize),
+    #[error("Minecraft event stream closed")]
+    Closed,
+}
+
+fn relay_events(
+    mut upstream: tokio::sync::mpsc::UnboundedReceiver<azalea::Event>,
+) -> (
+    tokio::sync::mpsc::Receiver<azalea::Event>,
+    tokio::sync::oneshot::Receiver<UpstreamRelayError>,
+) {
+    let (sender, receiver) = tokio::sync::mpsc::channel(MAX_UPSTREAM_EVENTS);
+    let (failure, failed) = tokio::sync::oneshot::channel();
+    tokio::task::spawn_local(async move {
+        while let Some(event) = upstream.recv().await {
+            let depth = upstream.len() + (MAX_UPSTREAM_EVENTS - sender.capacity()) + 1;
+            if depth > MAX_UPSTREAM_EVENTS {
+                let _ = failure.send(UpstreamRelayError::Overloaded(depth));
+                return;
+            }
+            if matches!(event, azalea::Event::Tick) {
+                continue;
+            }
+            if let Err(error) = sender.try_send(event) {
+                if matches!(error, tokio::sync::mpsc::error::TrySendError::Full(_)) {
+                    let _ = failure.send(UpstreamRelayError::Overloaded(MAX_UPSTREAM_EVENTS));
+                }
+                return;
+            }
+        }
+    });
+    (receiver, failed)
+}
+
+fn relay_failure(
+    failure: Result<UpstreamRelayError, tokio::sync::oneshot::error::RecvError>,
+) -> anyhow::Error {
+    failure.unwrap_or(UpstreamRelayError::Closed).into()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -265,6 +330,19 @@ fn terrain_requirement(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn relay_reports_overload_without_delivering_reordered_events() {
+        tokio::task::LocalSet::new().run_until(async {
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            for _ in 0..=MAX_UPSTREAM_EVENTS {
+                sender.send(azalea::Event::Tick).unwrap();
+            }
+            let (mut events, failure) = relay_events(receiver);
+            assert!(matches!(failure.await.unwrap(), UpstreamRelayError::Overloaded(depth) if depth == MAX_UPSTREAM_EVENTS + 1));
+            assert!(events.recv().await.is_none());
+        }).await;
+    }
 
     #[test]
     fn terrain_hold_expires_even_without_a_position() {
