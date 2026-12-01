@@ -3,6 +3,8 @@ use crate::handshake;
 use crate::s2c;
 use crate::state;
 use crate::state::world::Dimensions;
+use anyhow::{Context, Result};
+use std::net::SocketAddr;
 
 use azalea::world::WorldName;
 use luanti_protocol::LuantiConnection;
@@ -21,7 +23,8 @@ pub async fn client_handler(
     _mt_server: LuantiServer,
     mut luanti_conn: LuantiConnection,
     settings: Config,
-) {
+    upstream: SocketAddr,
+) -> Result<()> {
     // initialize global state
     let mut proxy_state = state::ProxyState::default();
     proxy_state.media.item_texture_map = s2c::media::load_item_mappings();
@@ -34,31 +37,22 @@ pub async fn client_handler(
      * The first few packets (handshake) are outside the main loop, because
      * at this point the minecraft client isn't initialized yet.
      */
-    let join = tokio::time::timeout(
+    let (mut mc_client, mut mc_conn, player_name, early_recipes) = tokio::time::timeout(
         Duration::from_secs(120),
-        handshake::handshake(&mut luanti_conn, &settings),
+        handshake::handshake(&mut luanti_conn, &settings, upstream),
     )
-    .await;
-    let (mut mc_client, mut mc_conn, player_name, early_recipes) = match join {
-        Ok(Ok(session)) => session,
-        Ok(Err(error)) => {
-            warn!("Session setup failed: {error}");
-            return;
-        }
-        Err(_) => {
-            warn!("Session setup timed out");
-            return;
-        }
-    };
+    .await
+    .context("Session setup timed out")?
+    .context("Session setup failed")?;
     for recipes in &early_recipes {
         s2c::containers::update_recipes(recipes, &mut proxy_state.inventory);
     }
-    let Ok(media) = tokio::task::spawn_blocking(s2c::media::MediaCatalog::load).await else {
-        return;
-    };
-    if luanti_conn.send(media.announcement()).is_err() {
-        return;
-    }
+    let media = tokio::task::spawn_blocking(s2c::media::MediaCatalog::load)
+        .await
+        .context("Loading media catalog")?;
+    luanti_conn
+        .send(media.announcement())
+        .context("Announcing media to Luanti")?;
 
     s2c::defs::register_items(&mut luanti_conn, &proxy_state.media).await;
     s2c::defs::register_nodes(&mut luanti_conn, &mut proxy_state.media, &settings).await;
@@ -67,19 +61,16 @@ pub async fn client_handler(
     info!("Awaiting C2S ClientReady");
     let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
-        let command = match tokio::time::timeout_at(ready_deadline, luanti_conn.recv()).await {
-            Ok(Ok(command)) => command,
-            _ => {
-                warn!("Luanti connection ended or timed out before ClientReady");
-                return;
-            }
-        };
+        let command = tokio::time::timeout_at(ready_deadline, luanti_conn.recv())
+            .await
+            .context("Timed out waiting for Luanti ClientReady")?
+            .context("Luanti connection ended before ClientReady")?;
         match command {
             ToServerCommand::RequestMedia(packet) => {
                 for bunch in media.response(*packet) {
-                    if luanti_conn.send(bunch).is_err() {
-                        return;
-                    }
+                    luanti_conn
+                        .send(bunch)
+                        .context("Sending requested media to Luanti")?;
                 }
             }
             ToServerCommand::ClientReady(_) => {
@@ -105,7 +96,7 @@ pub async fn client_handler(
     // set dimension before parsing chunks
     let worldname = mc_client
         .query_self::<&WorldName, _>(|r| r.0.clone())
-        .unwrap();
+        .context("Reading Minecraft world during session setup")?;
     proxy_state.player.current_dimension = match worldname.path() {
         "the_end" => Dimensions::End,
         "overworld" => Dimensions::Overworld,
@@ -174,4 +165,5 @@ pub async fn client_handler(
             }
         }
     }
+    Ok(())
 }

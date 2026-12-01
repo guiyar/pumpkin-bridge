@@ -13,6 +13,7 @@ mod c2s;
 mod s2c;
 mod state;
 
+use anyhow::{Context, Result};
 use log::*;
 use luanti_protocol::LuantiServer;
 
@@ -25,15 +26,23 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<()> {
     env_logger::init();
-    let settings: Config = load_config();
-    start_client_handler(settings).await;
+    let settings: Config = load_config()?;
+    start_client_handler(settings).await
 }
 
-async fn start_client_handler(settings: Config) {
+async fn start_client_handler(settings: Config) -> Result<()> {
+    let upstream = parse_upstream(
+        &settings
+            .get_string("net.mc_server")
+            .context("Reading net.mc_server")?,
+    )?;
     // Create a luanti server
-    let mt_addr: IpAddr = match settings.get("net.local_only").unwrap() {
+    let mt_addr: IpAddr = match settings
+        .get("net.local_only")
+        .context("Reading net.local_only")?
+    {
         true => Ipv4Addr::new(127, 0, 0, 1),
         false => Ipv4Addr::new(0, 0, 0, 0),
     }
@@ -53,9 +62,7 @@ async fn start_client_handler(settings: Config) {
     // also print some relevant info before that
     println!(
         "Luanti server listening ({}:{}), will proxy to Minecraft ({})",
-        mt_addr,
-        mt_port,
-        settings.get_string("net.mc_server").unwrap()
+        mt_addr, mt_port, upstream
     );
     println!("Waiting for client to connect...");
     tokio::select! {
@@ -66,7 +73,9 @@ async fn start_client_handler(settings: Config) {
             let local = tokio::task::LocalSet::new();
             local
                 .run_until(async {
-                    translator::client_handler(mt_server, conn, settings).await;
+                    if let Err(error) = translator::client_handler(mt_server, conn, settings, upstream).await {
+                        warn!("{error:#}");
+                    }
                 })
                 .await;
 
@@ -75,9 +84,14 @@ async fn start_client_handler(settings: Config) {
             debug!("Client Handler returned, exiting.");
         }
     }
+    Ok(())
 }
 
-fn load_config() -> Config {
+fn parse_upstream(value: &str) -> Result<SocketAddr> {
+    SocketAddr::from_str(value).context("Invalid net.mc_server, expected IP:port")
+}
+
+fn load_config() -> Result<Config> {
     let command_line_matches = clap::Command::new("pumpkinbridge")
         .version("0.1.0")
         .about("Proxy between a Luanti protocol 52 client and a Minecraft Java 26.3 server")
@@ -121,7 +135,7 @@ fn load_config() -> Config {
                 .value_hint(clap::ValueHint::EmailAddress),
         )
         .get_matches();
-    let config_path = dirs::config_dir().expect("Missing configuration directory");
+    let config_path = dirs::config_dir().context("Missing configuration directory")?;
     let explicit_path = command_line_matches.get_one::<PathBuf>("config");
     let config_file_path = explicit_path
         .cloned()
@@ -133,42 +147,48 @@ fn load_config() -> Config {
             "Config file not found, writing defaults ({:?})",
             config_file_path
         );
-        std::fs::create_dir_all(&config_path).expect("Creating configuration directory failed");
-        let mut data_file =
-            File::create(config_file_path.as_path()).expect("Creating config file failed!");
+        std::fs::create_dir_all(&config_path).with_context(|| {
+            format!("Creating configuration directory {}", config_path.display())
+        })?;
+        let mut data_file = File::create(config_file_path.as_path())
+            .with_context(|| format!("Creating {}", config_file_path.display()))?;
         data_file
             .write_all(settings::CONF_FALLBACK.as_bytes())
-            .expect("Writing defaults to config file failed!");
+            .with_context(|| format!("Writing defaults to {}", config_file_path.display()))?;
     }
     let mut builder = Config::builder()
         .add_source(config::File::from_str(
             settings::CONF_FALLBACK,
             config::FileFormat::Toml,
         ))
-        .add_source(config::File::from(config_file_path));
+        .add_source(config::File::from(config_file_path.clone()));
     if let Some(server) = command_line_matches.get_one::<String>("server") {
-        if SocketAddr::from_str(&server).is_err() {
-            println!("Invalid server address! (must be IP:port like 127.0.0.1:25565)");
-            std::process::exit(1);
-        }
-        builder = builder
-            .set_override("net.mc_server", server.clone())
-            .unwrap()
+        builder = builder.set_override("net.mc_server", server.clone())?
     }
     // use i64 here for compat with the toml file
     if let Some(port) = command_line_matches.get_one::<u16>("port") {
-        builder = builder
-            .set_override("net.luanti_port", i64::from(*port))
-            .unwrap()
+        builder = builder.set_override("net.luanti_port", i64::from(*port))?
     }
     if let Some(local) = command_line_matches.get_one::<bool>("local") {
-        builder = builder.set_override("net.local_only", *local).unwrap()
+        builder = builder.set_override("net.local_only", *local)?
     }
     if let Some(email) = command_line_matches.get_one::<String>("account") {
-        builder = builder.set_override("auth.online_mode", true).unwrap();
-        builder = builder
-            .set_override("auth.microsoft_email", email.clone())
-            .unwrap()
+        builder = builder.set_override("auth.online_mode", true)?;
+        builder = builder.set_override("auth.microsoft_email", email.clone())?
     }
-    builder.build().expect("Failed to create config!")
+    builder
+        .build()
+        .with_context(|| format!("Loading configuration {}", config_file_path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_address_requires_ip_and_port() {
+        assert!(parse_upstream("127.0.0.1:25565").is_ok());
+        let error = parse_upstream("localhost").unwrap_err();
+        assert!(error.to_string().contains("net.mc_server"));
+    }
 }

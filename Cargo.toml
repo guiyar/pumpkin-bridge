@@ -7,6 +7,8 @@ default-run = "bridgetest"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+anyhow = "1.0.104"
+thiserror = "2.0.21"
 azalea = { git = "https://github.com/azalea-rs/azalea", rev = "d3f0ed613c07c9dcf6046271a6b721553ac39034" }
 azalea-language = { git = "https://github.com/azalea-rs/azalea", rev = "d3f0ed613c07c9dcf6046271a6b721553ac39034" }
 # needed directly for #[derive(Component)], must match azalea
