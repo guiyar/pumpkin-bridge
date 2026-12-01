@@ -47,6 +47,10 @@ the bridge log for task panics and cleanup failures. Shutdown allows a short
 grace period for the pinned Luanti transport's detached peer task. Timing
 with an unresponsive peer and cancellation during login remain unverified.
 
+The separate `dimension` fixture passed on protocol 777. Stock Luanti
+acknowledged a 432-MapBlock reset across multiple windows before the bridge
+released the player's position in the Nether.
+
 The older traversal fixture preloads its route in spectator mode. Its results
 cover chat and a survival chunk crossing.
 
@@ -54,4 +58,6 @@ Luanti substitutes dummy images for missing HUD and terrain textures. The
 protocol 777 Azalea pin lacks the old fork's experimental swimming physics.
 Placeholder blocks use the registry's base collision shapes. Some shapes vary
 with position or entity context in Minecraft, which the placeholder cannot
-represent. Online authentication and sustained traversal need coverage.
+represent. Online authentication and sustained player-driven traversal need
+coverage. The [headless benchmark](BENCHMARKS.md#runtime-baseline) covers
+sustained chunk streaming using server-directed relocations.

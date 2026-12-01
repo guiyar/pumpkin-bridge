@@ -208,7 +208,7 @@ RSS, `bridge.log` for the resource samples, and `runtime.log` for fixture timing
 
 ### Resumable full-column streaming
 
-With commit `41299a4`, the same fixture completed all 18 waypoints and
+With commit `8f9e1a2`, the same fixture completed all 18 waypoints and
 received 16,089 distinct MapBlocks without an acknowledgement stall.
 
 | Metric | Packed cache | Packed cache with streaming window |
@@ -231,8 +231,7 @@ The retained window run is in `/tmp/pumpkinbridge-v2i02456`.
 
 ### Control timing with the shared terrain window
 
-A protocol 777 run on the shared terrain window (`59d41cb` plus timing
-probes) completed all 18 waypoints and delivered 16,089 distinct MapBlocks.
+A protocol 777 run on the shared terrain window with timing probes (`2a62034`) completed all 18 waypoints and delivered 16,089 distinct MapBlocks.
 Use the benchmark command above to reproduce the workload. Pass the run
 directory printed by the harness to `scripts/summarize-runtime.py`.
 

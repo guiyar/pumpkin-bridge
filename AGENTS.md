@@ -19,8 +19,12 @@
   diagnostics when needed.
 - Run integration tests against a project-managed, loopback Pumpkin instance.
   Keep the authoritative world and gameplay state on Pumpkin.
-- Distinguish source compatibility, build results, protocol smoke tests and
-  graphical gameplay verification when recording results in ROADMAP.md.
+- Keep commits small and independently testable. Update the relevant docs
+  when behavior or evidence changes. Record implementation decisions in
+  ARCHITECTURE.md, protocol and gameplay verification in COMPATIBILITY.md,
+  measured workloads and results in BENCHMARKS.md, and milestone progress in
+  ROADMAP.md. Distinguish source compatibility, builds, protocol smoke tests,
+  and graphical gameplay verification. Mark checks that did not run.
 
 - Before committing Rust changes, format and lint with the pinned tools.
   Run `nix develop .#rust --command cargo fmt --all`, then
