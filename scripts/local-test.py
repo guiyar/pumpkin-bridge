@@ -395,9 +395,11 @@ end)
     destination = r"TOCLIENT_MOVE_PLAYER pos=\(-2570(?:\.0+)?,\s*1605(?:\.0+)?,\s*480(?:\.0+)?\)"
     if re.search(destination, initial_log):
         raise RuntimeError("Remote destination was already visited")
+    teleport_started = time.monotonic_ns()
     command("tp ColdSpawn 256.5 161 48.5 0 0")
     wait_for(first, args.timeout, lambda: re.search(destination,
              (directory / "ColdSpawn.log").read_text()), "Luanti reaching a cold destination")
+    teleport_seen = time.monotonic_ns()
     if bridge_log.read_text().count("Released player position after terrain acknowledgement") <= release_count:
         raise RuntimeError("The remote teleport bypassed the terrain gate")
 
@@ -419,6 +421,8 @@ end)
         command("execute if entity @a[name=ColdSpawn,x=256,y=161,z=50,dx=1,dy=0,dz=2] run say cold-teleport-walked")
         return "cold-teleport-walked" in (directory / "ColdSpawn.log").read_text()
     wait_for(first, args.timeout, walked, "Pumpkin confirming movement after the cold teleport")
+    print(f"Cold teleport command to client position: {(teleport_seen - teleport_started) / 1e6:.1f} ms; "
+          f"command to confirmed movement: {(time.monotonic_ns() - teleport_started) / 1e6:.1f} ms", flush=True)
     first.terminate()
     wait_for(bridge, args.timeout, lambda: "ColdSpawn left the game" in server_log.read_text(),
              "Pumpkin cleaning up the downstream quit")
@@ -551,18 +555,29 @@ enabled = false
                         pass
                     bridge.wait(timeout=args.timeout)
             return
-        if args.mode == "inventory":
+        if args.mode in ("inventory", "ack-stall"):
+            test = "craft_then_disconnect" if args.mode == "inventory" else "acknowledgement_stall_then_reconnect"
             fixture = args.inventory_fixture
             command = [
                 "cargo", "test", "--release", "--locked", "--test", "pumpkin_inventory",
-                "craft_then_disconnect", "--", "--ignored", "--nocapture",
+                test, "--", "--ignored", "--nocapture",
             ] if fixture is None else [
-                str(fixture.resolve()), "craft_then_disconnect", "--ignored", "--nocapture",
+                str(fixture.resolve()), test, "--ignored", "--nocapture",
             ]
             client = start(stack, "inventory", command, directory,
                 {**environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{luanti}"},
                 cwd=Path(__file__).resolve().parents[1])
-            verify_inventory(pumpkin, bridge, client, directory, args.timeout)
+            if args.mode == "inventory":
+                verify_inventory(pumpkin, bridge, client, directory, args.timeout)
+            else:
+                if client.wait(timeout=args.timeout):
+                    raise RuntimeError("Acknowledgement stall and reconnect fixture failed")
+                reasons = ("Luanti terrain acknowledgements stalled",
+                           "Minecraft bridge relay exceeded the session limit")
+                reason = next((reason for reason in reasons if bridge_logged(reason)), None)
+                if reason is None:
+                    raise RuntimeError("Stalled client closed without a queue or acknowledgement limit")
+                print(f"Stalled client disconnected and reconnected: {reason}", flush=True)
             return
 
         config = directory / "luanti.conf"
@@ -626,7 +641,7 @@ enabled = false
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory", "benchmark", "sessions", "dimension"])
+    parser.add_argument("mode", choices=["status", "manual", "smoke", "traversal", "inventory", "benchmark", "sessions", "dimension", "ack-stall"])
     parser.add_argument("--bridge", default="pumpkinbridge")
     parser.add_argument("--inventory-fixture", type=Path, help="Use an existing Cargo test executable")
     parser.add_argument("--minecraft-port", type=int, default=0)

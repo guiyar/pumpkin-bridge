@@ -498,3 +498,40 @@ and should not be compared directly with the uninstrumented RSS.
 Heaptrack's Massif timeline export crashed, so per-disconnect live heap
 remains unmeasured. A direct Valgrind Massif trial also failed before
 initial terrain after the instrumented session timed out.
+
+### Destination-first terrain experiment
+
+The stock Luanti session fixture measured the cold teleport command through
+client position and Pumpkin-confirmed grounded movement. The same release
+binary tested ordinary streaming and destination-first section publication
+with reserved MapBlock credits.
+
+| Pair | Command to client position, ordinary / destination-first | Command to confirmed movement, ordinary / destination-first |
+| --- | ---: | ---: |
+| 1 | 633 / 2,545 ms | 3,538 / 5,132 ms |
+| 2 | 832 / 1,898 ms | 4,152 / 4,617 ms |
+| 3 | 2,315 / 1,079 ms | 4,793 / 3,789 ms |
+
+All six runs reached grounded movement after the cold teleport. Later
+reconnect or traversal failures prevented the full suite from passing.
+Destination-first was slower in two of three pairs and was removed.
+The cold-teleport timing output remains in the harness.
+
+One destination-first trial disconnected a post-kick reconnect after
+sampling 4,121 combined upstream and relay events. A baseline reconnect
+timed out without an overload log. These are separate observations.
+
+### Relay admission and reconnects
+
+The relay now counts only retained events against its shared 4,096-event
+capacity. It still samples Azalea's unbounded producer queue, but a single
+producer depth no longer ends the session. The deterministic burst test
+queued more than 4,096 upstream ticks and verified that discarded ticks
+did not trigger teardown or change the order of the retained events.
+
+All three stock Luanti session fixtures passed with the revised rule,
+including post-kick reconnect. With acknowledgements deliberately withheld
+at view distance 8, the bridge filled its own relay, rejected the next
+event at 4,097, and accepted a subsequent client on the same listener.
+The count still provides a useful overload stop. It neither bounds payload
+bytes nor proves a memory bound for Azalea's producer queue.
