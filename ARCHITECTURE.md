@@ -21,5 +21,5 @@ bridge conversion, queue wait, and network transit.
 The session loop publishes one scheduled MapBlock at a time through a shared
 acknowledgement window. The bridge caps its light cache and event relay.
 Azalea can still buffer events before the relay observes them. The current
-[measurements](BENCHMARKS.md#control-timing-with-the-shared-terrain-window)
+[measurements](BENCHMARKS.md#scheduling-diagnosis-and-rejected-experiments)
 identify relay delay as an area to investigate.

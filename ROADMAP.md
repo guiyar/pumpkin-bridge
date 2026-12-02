@@ -85,7 +85,7 @@ needed for complete Mineclonia integration.
 - M5. Bound resource use and improve responsiveness and reliability under
   sustained load. Use profiling and stability tests to verify improvements.
   The capped lighting cache, bounded event relay, and MapBlock acknowledgement
-  window are implemented. See [resource and timing measurements](BENCHMARKS.md#bounded-light-cache-and-event-queue).
+  window are implemented. See [resource and timing measurements](BENCHMARKS.md#terrain-and-session-resources).
   - [ ] Keep loopback as the default and enforce the external-listener gate.
     Add a binding regression test. Keep integration and development
     fixtures on isolated, offline-mode Pumpkin instances.
@@ -101,11 +101,12 @@ needed for complete Mineclonia integration.
   - [ ] Run repeated traversal and reconnects in one bridge process. Track
     live allocations and retained RSS after disconnect to distinguish
     unreclaimed session state from allocator retention.
-  - [ ] Profile relay delay and terrain scheduling during initial loading and
-    traversal. Verify control progress during sustained terrain work and
-    compare queue age, chat round-trip, and load time across repeated runs.
-    Attribute CPU and allocations to bridge code, Azalea, and Bevy ECS
-    before proposing dependency replacements.
+  - [x] Measure the terrain scheduling path and validate the separate
+    chat FIFO. Test candidate window and worker changes against grounded
+    movement. See [the results](BENCHMARKS.md#scheduling-diagnosis-and-rejected-experiments).
+  - [ ] Attribute remaining wake-to-poll delays with standard scheduler
+    profiling. Measure CPU and allocation costs before replacing
+    dependencies or parallelizing conversion.
   - [ ] Remove duplicate chunk decoding where an Azalea snapshot can be tied
     to the matching packet and world. Reduce remaining world and lighting
     copies and benchmark uniform-section fills against the reference output.
