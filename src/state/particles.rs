@@ -19,6 +19,7 @@ pub struct ParticleSpawnerState {
 }
 
 impl ParticleSpawnerState {
+    #[cfg(feature = "profiling")]
     pub fn active_count(&self) -> usize {
         self.active.len()
     }

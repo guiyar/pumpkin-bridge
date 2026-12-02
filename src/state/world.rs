@@ -173,6 +173,7 @@ impl LightCache {
             .map_or(fallback, |(_, light)| light.at(idx))
     }
 
+    #[cfg(feature = "profiling")]
     pub fn usage(&self) -> (usize, usize) {
         let payload = self
             .sections
@@ -228,10 +229,12 @@ impl TerrainDelivery {
         self.resident.contains(&block)
     }
 
+    #[cfg(feature = "profiling")]
     pub fn resident_count(&self) -> usize {
         self.resident.len()
     }
 
+    #[cfg(feature = "profiling")]
     pub fn ready_count(&self) -> usize {
         self.available.len()
     }

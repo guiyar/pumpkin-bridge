@@ -45,14 +45,22 @@ pub async fn client_handler(
     .await
     .context("Session setup timed out")?
     .context("Session setup failed")?;
+    #[cfg(feature = "profiling")]
     let trace_resources = std::env::var_os("PUMPKINBRIDGE_RUNTIME_TRACE").is_some();
+    #[cfg(feature = "profiling")]
     let prioritize_chat =
         !trace_resources || std::env::var_os("PUMPKINBRIDGE_TRACE_ORDERED_CHAT").is_none();
+    #[cfg(feature = "profiling")]
     let queued_terrain = std::rc::Rc::new(std::cell::Cell::new(0));
     let (mut mc_conn, mut chat_conn, mut upstream_failure) = relay_events(
         mc_conn,
+        #[cfg(feature = "profiling")]
         trace_resources,
+        #[cfg(feature = "profiling")]
         prioritize_chat,
+        #[cfg(not(feature = "profiling"))]
+        true,
+        #[cfg(feature = "profiling")]
         queued_terrain.clone(),
     );
     for recipes in &early_recipes {
@@ -132,18 +140,22 @@ pub async fn client_handler(
      */
     let mut stream = IntervalStream::new(tokio::time::interval(Duration::from_millis(50)));
     let mut acknowledged_mapblock = false;
+    #[cfg(feature = "profiling")]
     let mut resource_sample = trace_resources.then(std::time::Instant::now);
+    #[cfg(feature = "profiling")]
     let mut timings = ResourceTimings::default();
     let mut hold = Some(tokio::time::Instant::now() + Duration::from_secs(30));
     let mut target = None;
     let mut awaiting_position = true;
     let mut pending_terrain = None;
+    #[cfg(feature = "profiling")]
     let mut credit_wait = None;
     let mut last_ack_progress = tokio::time::Instant::now();
     loop {
         let window_open =
             proxy_state.light.delivery.outstanding() < state::world::STREAMING_MAPBLOCK_WINDOW;
         let terrain_pending = pending_terrain.is_some();
+        #[cfg(feature = "profiling")]
         if trace_resources {
             if terrain_pending && !window_open {
                 credit_wait.get_or_insert_with(std::time::Instant::now);
@@ -204,32 +216,40 @@ pub async fn client_handler(
                         if hold.is_some() => continue,
                     _ => {}
                 }
+                #[cfg(feature = "profiling")]
                 let started = (trace_resources && matches!(command,
                     ToServerCommand::Playerpos(_) | ToServerCommand::TSChatMessage(_)
                 )).then(std::time::Instant::now);
                 c2s::process(command, luanti_conn, &mut mc_client, &mut proxy_state).await;
+                #[cfg(feature = "profiling")]
                 if let Some(started) = started {
                     timings.control.record(started.elapsed());
                 }
             },
-            Some((event, timing)) = chat_conn.recv() => {
-                if let Some((queued_at, depth, _)) = timing {
+            Some(relayed) = chat_conn.recv() => {
+                #[cfg(feature = "profiling")]
+                if let Some((queued_at, depth, _)) = relayed.timing {
                     timings.chat_queue.record(queued_at.elapsed());
                     timings.upstream_depth = timings.upstream_depth.max(depth);
                 }
+                #[cfg(feature = "profiling")]
                 let started = trace_resources.then(std::time::Instant::now);
-                s2c::process(event, luanti_conn, &mut mc_client, &mut proxy_state).await;
+                s2c::process(relayed.event, luanti_conn, &mut mc_client, &mut proxy_state).await;
+                #[cfg(feature = "profiling")]
                 if let Some(started) = started {
                     timings.chat_dispatch.record(started.elapsed());
                 }
             },
             t = mc_conn.recv(), if !terrain_pending => {
-                let Some((event, queued_at)) = t else {
+                let Some(relayed) = t else {
                     info!("Minecraft connection closed");
                     break;
                 };
+                let event = relayed.event;
+                #[cfg(feature = "profiling")]
                 let is_chat = matches!(event, azalea::Event::Chat(_));
-                if let Some((queued_at, depth, terrain_bytes)) = queued_at {
+                #[cfg(feature = "profiling")]
+                if let Some((queued_at, depth, terrain_bytes)) = relayed.timing {
                     queued_terrain.set(queued_terrain.get() - terrain_bytes);
                     timings.upstream_depth = timings.upstream_depth.max(depth);
                     if is_chat {
@@ -244,10 +264,12 @@ pub async fn client_handler(
                 }
                 if let azalea::events::Event::Packet(packet) = &event {
                     if let ClientboundGamePacket::LevelChunkWithLight(chunk) = &**packet {
+                        #[cfg(feature = "profiling")]
                         let started = trace_resources.then(std::time::Instant::now);
                         pending_terrain = s2c::world::prepare_level_chunk(
                             chunk, &mc_client, proxy_state.player.current_dimension,
                         ).map(PendingTerrain::Column);
+                        #[cfg(feature = "profiling")]
                         if let Some(started) = started {
                             timings.chunk_prepare.record(started.elapsed());
                         }
@@ -298,19 +320,23 @@ pub async fn client_handler(
                 if matches!(event, azalea::events::Event::Spawn) && awaiting_position && target.is_none() {
                     target = s2c::player::authoritative_position(&mc_client, None);
                 }
+                #[cfg(feature = "profiling")]
                 let started = (trace_resources && is_chat).then(std::time::Instant::now);
                 s2c::process(event, luanti_conn, &mut mc_client, &mut proxy_state).await;
+                #[cfg(feature = "profiling")]
                 if let Some(started) = started {
                     timings.chat_dispatch.record(started.elapsed());
                 }
             },
             _ = tokio::task::yield_now(), if terrain_pending && window_open => {
+                #[cfg(feature = "profiling")]
                 let started = trace_resources.then(std::time::Instant::now);
                 if let Some(work) = pending_terrain.as_mut()
                     && work.send_next(luanti_conn, &mc_client, &mut proxy_state).await
                 {
                     pending_terrain = None;
                 }
+                #[cfg(feature = "profiling")]
                 if let Some(started) = started {
                     timings.terrain.record(started.elapsed());
                 }
@@ -319,6 +345,7 @@ pub async fn client_handler(
                 anyhow::bail!("Luanti terrain acknowledgements stalled");
             },
             _ = stream.next() => {
+                #[cfg(feature = "profiling")]
                 if let Some(last) = resource_sample.as_mut()
                     && last.elapsed() >= Duration::from_secs(1)
                 {
@@ -409,6 +436,7 @@ impl PendingTerrain {
 }
 
 // Upper bounds in nanoseconds. The final bin holds all larger samples.
+#[cfg(feature = "profiling")]
 const TIMING_BOUNDS: [u128; 11] = [
     10_000,
     25_000,
@@ -423,11 +451,13 @@ const TIMING_BOUNDS: [u128; 11] = [
     100_000_000,
 ];
 
+#[cfg(feature = "profiling")]
 #[derive(Default)]
 struct TimingHistogram {
     bins: [u64; TIMING_BOUNDS.len() + 1],
 }
 
+#[cfg(feature = "profiling")]
 impl TimingHistogram {
     fn record(&mut self, elapsed: Duration) {
         let index = TIMING_BOUNDS.partition_point(|&bound| elapsed.as_nanos() > bound);
@@ -435,6 +465,7 @@ impl TimingHistogram {
     }
 }
 
+#[cfg(feature = "profiling")]
 #[derive(Default)]
 struct ResourceTimings {
     control: TimingHistogram,
@@ -459,10 +490,14 @@ enum UpstreamRelayError {
     Closed,
 }
 
-type RelaySample = (std::time::Instant, usize, usize);
-type RelayedEvent = (azalea::Event, Option<RelaySample>);
+struct RelayedEvent {
+    event: azalea::Event,
+    #[cfg(feature = "profiling")]
+    timing: Option<(std::time::Instant, usize, usize)>,
+}
 
 // Count the large terrain buffers retained by the bridge relay.
+#[cfg(feature = "profiling")]
 fn terrain_payload_bytes(event: &azalea::Event) -> usize {
     use azalea::protocol::packets::game::c_light_update::ClientboundLightUpdatePacketData;
 
@@ -491,9 +526,9 @@ fn terrain_payload_bytes(event: &azalea::Event) -> usize {
 
 fn relay_events(
     mut upstream: tokio::sync::mpsc::UnboundedReceiver<azalea::Event>,
-    trace_resources: bool,
+    #[cfg(feature = "profiling")] trace_resources: bool,
     prioritize_chat: bool,
-    queued_terrain: std::rc::Rc<std::cell::Cell<usize>>,
+    #[cfg(feature = "profiling")] queued_terrain: std::rc::Rc<std::cell::Cell<usize>>,
 ) -> (
     tokio::sync::mpsc::Receiver<RelayedEvent>,
     tokio::sync::mpsc::Receiver<RelayedEvent>,
@@ -515,6 +550,7 @@ fn relay_events(
                 let _ = failure.send(UpstreamRelayError::Disconnected);
                 return;
             }
+            #[cfg(feature = "profiling")]
             let upstream_depth = upstream.len() + 1;
             if matches!(event, azalea::Event::Tick) {
                 continue;
@@ -531,6 +567,7 @@ fn relay_events(
             } else {
                 &sender
             };
+            #[cfg(feature = "profiling")]
             let timing = trace_resources.then(|| {
                 (
                     std::time::Instant::now(),
@@ -538,12 +575,18 @@ fn relay_events(
                     terrain_payload_bytes(&event),
                 )
             });
-            if let Err(error) = destination.try_send((event, timing)) {
+            let relayed = RelayedEvent {
+                event,
+                #[cfg(feature = "profiling")]
+                timing,
+            };
+            if let Err(error) = destination.try_send(relayed) {
                 if matches!(error, tokio::sync::mpsc::error::TrySendError::Full(_)) {
                     let _ = failure.send(UpstreamRelayError::Overloaded(MAX_UPSTREAM_EVENTS));
                 }
                 return;
             }
+            #[cfg(feature = "profiling")]
             if let Some((_, _, bytes)) = timing {
                 queued_terrain.set(queued_terrain.get() + bytes);
             }
@@ -601,14 +644,20 @@ mod tests {
                     sender.send(azalea::Event::Tick).unwrap();
                 }
                 sender.send(azalea::Event::Spawn).unwrap();
-                let (mut events, _chats, mut failure) =
-                    relay_events(receiver, false, true, Default::default());
+                let (mut events, _chats, mut failure) = relay_events(
+                    receiver,
+                    #[cfg(feature = "profiling")]
+                    false,
+                    true,
+                    #[cfg(feature = "profiling")]
+                    Default::default(),
+                );
                 assert!(matches!(
-                    events.recv().await.unwrap().0,
+                    events.recv().await.unwrap().event,
                     azalea::Event::Init
                 ));
                 assert!(matches!(
-                    events.recv().await.unwrap().0,
+                    events.recv().await.unwrap().event,
                     azalea::Event::Spawn
                 ));
                 assert!(matches!(
@@ -645,20 +694,26 @@ mod tests {
                 sender.send(chat("first")).unwrap();
                 sender.send(azalea::Event::Spawn).unwrap();
                 sender.send(chat("second")).unwrap();
-                let (mut ordered, mut chats, failure) =
-                    relay_events(receiver, false, true, Default::default());
+                let (mut ordered, mut chats, failure) = relay_events(
+                    receiver,
+                    #[cfg(feature = "profiling")]
+                    false,
+                    true,
+                    #[cfg(feature = "profiling")]
+                    Default::default(),
+                );
                 for expected in ["first", "second"] {
-                    let (azalea::Event::Chat(message), _) = chats.recv().await.unwrap() else {
+                    let azalea::Event::Chat(message) = chats.recv().await.unwrap().event else {
                         panic!("expected chat event");
                     };
                     assert_eq!(message.message().to_string(), expected);
                 }
                 assert!(matches!(
-                    ordered.recv().await.unwrap().0,
+                    ordered.recv().await.unwrap().event,
                     azalea::Event::Init
                 ));
                 assert!(matches!(
-                    ordered.recv().await.unwrap().0,
+                    ordered.recv().await.unwrap().event,
                     azalea::Event::Spawn
                 ));
 
@@ -669,7 +724,7 @@ mod tests {
                     UpstreamRelayError::Disconnected
                 ));
                 assert!(matches!(
-                    ordered.recv().await.unwrap().0,
+                    ordered.recv().await.unwrap().event,
                     azalea::Event::Spawn
                 ));
                 assert!(ordered.recv().await.is_none());
@@ -687,8 +742,14 @@ mod tests {
                     sender.send(chat("queued")).unwrap();
                     sender.send(azalea::Event::Spawn).unwrap();
                 }
-                let (mut ordered, mut chats, failure) =
-                    relay_events(receiver, false, true, Default::default());
+                let (mut ordered, mut chats, failure) = relay_events(
+                    receiver,
+                    #[cfg(feature = "profiling")]
+                    false,
+                    true,
+                    #[cfg(feature = "profiling")]
+                    Default::default(),
+                );
                 ordered.recv().await.unwrap();
                 chats.recv().await.unwrap();
                 for _ in 0..3 {
