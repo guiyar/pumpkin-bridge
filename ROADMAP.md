@@ -101,11 +101,15 @@ needed for complete Mineclonia integration.
   - [ ] Run repeated traversal and reconnects in one bridge process. Track
     live allocations and retained RSS after disconnect to distinguish
     unreclaimed session state from allocator retention.
-  - [ ] Profile relay delay and terrain scheduling during initial loading and
-    traversal. Verify control progress during sustained terrain work and
-    compare queue age, chat round-trip, and load time across repeated runs.
-    Attribute CPU and allocations to bridge code, Azalea, and Bevy ECS
-    before proposing dependency replacements.
+  - [x] Profile bridge relay and terrain scheduling. Preserve world event
+    order and keep chat responsive while terrain is pending. Compare
+    control progress and initial load across repeated runs.
+    See [scheduling measurements](BENCHMARKS.md#terrain-scheduling-stage-measurements).
+  - [ ] Resolve the remaining control latency outliers and measure the
+    time inside Azalea's producer queue and Luanti's transport, including
+    serialization and compression. The current MapBlock acknowledgement
+    measurement combines downstream stages. Attribute CPU and allocations
+    to bridge code, Azalea, and Bevy ECS before proposing replacements.
   - [ ] Remove duplicate chunk decoding where an Azalea snapshot can be tied
     to the matching packet and world. Reduce remaining world and lighting
     copies and benchmark uniform-section fills against the reference output.

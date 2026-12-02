@@ -65,9 +65,43 @@ impl PackedLight {
     }
 }
 
+// Upper bounds in nanoseconds. The final bin holds all larger samples.
+const TIMING_BOUNDS: [u128; 11] = [
+    10_000,
+    25_000,
+    50_000,
+    100_000,
+    250_000,
+    500_000,
+    1_000_000,
+    2_000_000,
+    5_000_000,
+    20_000_000,
+    100_000_000,
+];
+
+#[derive(Clone, Default)]
+pub(crate) struct TimingHistogram {
+    pub(crate) bins: [u64; TIMING_BOUNDS.len() + 1],
+}
+
+impl TimingHistogram {
+    pub(crate) fn record(&mut self, elapsed: std::time::Duration) {
+        let index = TIMING_BOUNDS.partition_point(|&bound| elapsed.as_nanos() > bound);
+        self.bins[index] += 1;
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct TerrainTrace {
+    pub(crate) chunk_decode: TimingHistogram,
+    pub(crate) section_convert: TimingHistogram,
+}
+
 #[derive(Clone, Default)]
 pub struct LightCache {
     pub delivery: TerrainDelivery,
+    pub(crate) trace: Option<TerrainTrace>,
     sections: std::collections::HashMap<MinecraftSectionPos, (u64, PackedLight)>,
     oldest: std::collections::BTreeSet<(u64, MinecraftSectionPos)>,
     sequence: u64,
@@ -219,8 +253,15 @@ pub const STREAMING_MAPBLOCK_WINDOW: usize = 256;
 pub struct TerrainDelivery {
     available: std::collections::HashSet<LuantiMapBlockPos>,
     resident: std::collections::HashSet<LuantiMapBlockPos>,
-    pending: std::collections::HashMap<LuantiMapBlockPos, std::collections::VecDeque<bool>>,
+    pending:
+        std::collections::HashMap<LuantiMapBlockPos, std::collections::VecDeque<MapBlockCredit>>,
     outstanding: usize,
+}
+
+#[derive(Clone, Copy)]
+struct MapBlockCredit {
+    terrain: bool,
+    sent_at: Option<std::time::Instant>,
 }
 
 impl TerrainDelivery {
@@ -240,19 +281,27 @@ impl TerrainDelivery {
         self.outstanding
     }
 
-    pub fn sent(&mut self, block: LuantiMapBlockPos, terrain: bool) {
+    pub fn sent(&mut self, block: LuantiMapBlockPos, terrain: bool, trace: bool) {
         if terrain {
             self.resident.insert(block);
         }
-        self.pending.entry(block).or_default().push_back(terrain);
+        self.pending
+            .entry(block)
+            .or_default()
+            .push_back(MapBlockCredit {
+                terrain,
+                sent_at: trace.then(std::time::Instant::now),
+            });
         self.outstanding += 1;
     }
 
-    pub fn acknowledge(&mut self, block: LuantiMapBlockPos) {
+    pub fn acknowledge(&mut self, block: LuantiMapBlockPos) -> Option<std::time::Duration> {
+        let mut elapsed = None;
         if let Some(queue) = self.pending.get_mut(&block) {
-            if let Some(terrain) = queue.pop_front() {
+            if let Some(credit) = queue.pop_front() {
                 self.outstanding -= 1;
-                if terrain {
+                elapsed = credit.sent_at.map(|sent| sent.elapsed());
+                if credit.terrain {
                     self.available.insert(block);
                 }
             }
@@ -260,13 +309,14 @@ impl TerrainDelivery {
                 self.pending.remove(&block);
             }
         }
+        elapsed
     }
 
     pub fn invalidate(&mut self, block: LuantiMapBlockPos) {
         self.resident.remove(&block);
         self.available.remove(&block);
         if let Some(queue) = self.pending.get_mut(&block) {
-            queue.iter_mut().for_each(|valid| *valid = false);
+            queue.iter_mut().for_each(|credit| credit.terrain = false);
         }
     }
 
@@ -277,7 +327,7 @@ impl TerrainDelivery {
     pub fn reset(&mut self) {
         self.available.clear();
         for queue in self.pending.values_mut() {
-            queue.iter_mut().for_each(|valid| *valid = false);
+            queue.iter_mut().for_each(|credit| credit.terrain = false);
         }
     }
 
@@ -286,7 +336,7 @@ impl TerrainDelivery {
             && !self
                 .pending
                 .get(&block)
-                .is_some_and(|queue| queue.contains(&true))
+                .is_some_and(|queue| queue.iter().any(|credit| credit.terrain))
     }
 
     pub fn forget_column(&mut self, x: i16, z: i16) {
@@ -294,7 +344,7 @@ impl TerrainDelivery {
             .retain(|block| block.0.x != x || block.0.z != z);
         for (block, queue) in &mut self.pending {
             if block.0.x == x && block.0.z == z {
-                queue.iter_mut().for_each(|valid| *valid = false);
+                queue.iter_mut().for_each(|credit| credit.terrain = false);
             }
         }
     }
@@ -347,16 +397,17 @@ mod terrain_tests {
     fn stale_acknowledgement_after_world_reset_does_not_release_terrain() {
         let mut delivery = TerrainDelivery::default();
         let block = LuantiMapBlockPos(glam::i16vec3(-1, 0, 0));
-        delivery.sent(block, true);
+        delivery.sent(block, true, true);
         delivery.reset();
-        delivery.sent(block, false);
-        delivery.sent(block, true);
+        delivery.sent(block, false, false);
+        delivery.sent(block, true, false);
         assert_eq!(delivery.outstanding(), 3);
-        for remaining in [2, 1] {
-            delivery.acknowledge(block);
-            assert_eq!(delivery.outstanding(), remaining);
-            assert!(!delivery.ready(&[block]));
-        }
+        assert!(delivery.acknowledge(block).is_some());
+        assert_eq!(delivery.outstanding(), 2);
+        assert!(!delivery.ready(&[block]));
+        assert!(delivery.acknowledge(block).is_none());
+        assert_eq!(delivery.outstanding(), 1);
+        assert!(!delivery.ready(&[block]));
         delivery.acknowledge(block);
         assert!(delivery.ready(&[block]));
         assert_eq!(delivery.outstanding(), 0);
@@ -419,7 +470,7 @@ mod light_cache_tests {
                 .contains_key(&MinecraftSectionPos { y: 1, ..first })
         );
         let wire = checked_mapblock(-1, 0, 0).unwrap();
-        cache.delivery.sent(wire, true);
+        cache.delivery.sent(wire, true, false);
         cache.forget_column(-1, 0);
         assert_eq!(cache.sections.len(), 1);
         assert_eq!(cache.delivery.take_resident(), [wire]);

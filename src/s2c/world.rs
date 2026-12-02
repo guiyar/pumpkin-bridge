@@ -107,6 +107,10 @@ async fn initialize_16node_chunk(
     );
 
     // light data gets cached for later block updates
+    let started = light_cache
+        .trace
+        .as_ref()
+        .map(|_| std::time::Instant::now());
     let nodes = match lighting {
         Some((sky, block)) => {
             light_cache.store(section, sky, block);
@@ -128,6 +132,10 @@ async fn initialize_16node_chunk(
         ),
     };
 
+    if let Some((trace, started)) = light_cache.trace.as_mut().zip(started) {
+        trace.section_convert.record(started.elapsed());
+    }
+
     let addblockcommand = ToClientCommand::Blockdata(Box::new(server_to_client::BlockdataSpec {
         pos: wire_pos.into_packet(),
         block: TransferrableMapBlock {
@@ -144,7 +152,9 @@ async fn initialize_16node_chunk(
         return;
     }
 
-    light_cache.delivery.sent(wire_pos, true);
+    light_cache
+        .delivery
+        .sent(wire_pos, true, light_cache.trace.is_some());
 
     if !update_spawners {
         return;
@@ -207,7 +217,9 @@ pub fn send_reset_block(
         network_specific_version: 2,
     }));
     if conn.send(unloadcommand).is_ok() {
-        light_cache.delivery.sent(pos, false);
+        light_cache
+            .delivery
+            .sent(pos, false, light_cache.trace.is_some());
     }
 }
 
@@ -313,6 +325,7 @@ pub fn prepare_level_chunk(
     packet_data: &ClientboundLevelChunkWithLight,
     mc_client: &Client,
     dimension: Dimensions,
+    trace: Option<&mut state::TerrainTrace>,
 ) -> Option<PendingChunk> {
     let geometry = ChunkGeometry::current(mc_client)?;
     let is_nether = matches!(dimension, Dimensions::Nether);
@@ -331,6 +344,7 @@ pub fn prepare_level_chunk(
     } = chunk_packet_data;
 
     let mut chunk_data_cursor = Cursor::new(chunk_data.as_ref().as_ref());
+    let started = trace.as_ref().map(|_| std::time::Instant::now());
     let Ok(mc_chunk) = Chunk::read_with_dimension_height(
         Default::default(),
         &mut chunk_data_cursor,
@@ -341,6 +355,9 @@ pub fn prepare_level_chunk(
         warn!("Ignoring malformed Minecraft chunk ({chunk_x_pos}, {chunk_z_pos})");
         return None;
     };
+    if let Some((trace, started)) = trace.zip(started) {
+        trace.chunk_decode.record(started.elapsed());
+    }
     Some(PendingChunk {
         chunk: mc_chunk,
         light: decode_section_light(geometry, light_data),

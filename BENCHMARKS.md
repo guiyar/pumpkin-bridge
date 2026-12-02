@@ -276,6 +276,15 @@ enqueue timestamps and Luanti transport serialization and queue times
 are unavailable through the pinned public APIs. Client chat RTT includes
 both transport paths and Pumpkin.
 
+The stage trace also reports `chunk_decode` for the bridge's chunk decode,
+`section_convert` for light-cache insertion and node-array construction,
+and `terrain_publication` from pending work becoming ready through its
+final handoff to Luanti. `mapblock_ack` measures handoff to the point at
+which the bridge sees the client's acknowledgement. It includes transport
+queueing, serialization, compression, delivery and client processing.
+These intervals overlap. They cannot be added together or used to infer
+separate timings for the components inside `mapblock_ack`.
+
 The first prioritized graphical traversal and the ordered comparison both
 ended at the existing 4,096-event overload limit before Pumpkin confirmed a
 grounded chunk crossing. A subsequent prioritized run completed that
@@ -337,6 +346,32 @@ Prioritized chat remains the default. It reduced connected and traversal
 chat RTT in all three pairs. Initial terrain loading was faster in two
 pairs. The prioritized relay wait p95 was at most 0.25 ms in each run.
 The remaining connected RTT includes delivery after the bridge handoff.
+
+### Terrain scheduling stage measurements
+
+Two short protocol 777 sessions completed against the same isolated
+Pumpkin instance using `benchmark --benchmark-sessions 2`. The bridge
+and fixture were incremental release builds. Both sessions sampled the
+full 256-credit window.
+
+| p95 interval | Cycle 1 | Cycle 2 |
+| --- | ---: | ---: |
+| Bridge chunk decode | ≤0.50 ms | ≤0.50 ms |
+| Section conversion | ≤0.10 ms | ≤0.10 ms |
+| One terrain publication turn | ≤5 ms | ≤2 ms |
+| Pending terrain through final handoff | >100 ms | ≤100 ms |
+| Upstream world event relay wait | >100 ms | >100 ms |
+| Continuous wait for acknowledgement credit | >100 ms | >100 ms |
+| MapBlock handoff through client acknowledgement | >100 ms | >100 ms |
+| Bridge Luanti control handler | ≤0.10 ms | ≤0.10 ms |
+
+The larger measured delays were waiting for publication and
+acknowledgements. Replacing or parallelizing section conversion would
+target a much smaller measured interval. The short sessions also had
+chat relay outliers above 100 ms (9 and 8 dispatch samples), so the
+long-run chat improvement does not establish a tail-latency guarantee.
+The stock Luanti multi-window Nether transition passed with the probes.
+
 
 The resource trace also samples queued terrain buffer bytes, resident and
 ready MapBlocks, outstanding MapBlock acknowledgements, and active particle

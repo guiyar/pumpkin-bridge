@@ -2,7 +2,7 @@ use crate::c2s;
 use crate::handshake;
 use crate::s2c;
 use crate::state;
-use crate::state::world::Dimensions;
+use crate::state::world::{Dimensions, TimingHistogram};
 use anyhow::{Context, Result};
 use azalea::protocol::address::ServerAddr;
 use azalea::protocol::packets::game::ClientboundGamePacket;
@@ -138,6 +138,10 @@ pub async fn client_handler(
     let mut target = None;
     let mut awaiting_position = true;
     let mut pending_terrain = None;
+    let mut pending_since = None;
+    if trace_resources {
+        proxy_state.light.trace = Some(state::TerrainTrace::default());
+    }
     let mut credit_wait = None;
     let mut last_ack_progress = tokio::time::Instant::now();
     loop {
@@ -145,6 +149,9 @@ pub async fn client_handler(
             proxy_state.light.delivery.outstanding() < state::world::STREAMING_MAPBLOCK_WINDOW;
         let terrain_pending = pending_terrain.is_some();
         if trace_resources {
+            if terrain_pending {
+                pending_since.get_or_insert_with(std::time::Instant::now);
+            }
             if terrain_pending && !window_open {
                 credit_wait.get_or_insert_with(std::time::Instant::now);
             } else if let Some(started) = credit_wait.take() {
@@ -186,7 +193,12 @@ pub async fn client_handler(
                 match &command {
                     ToServerCommand::GotBlocks(packet) => {
                         let before = proxy_state.light.delivery.outstanding();
-                        for block in &packet.blocks { proxy_state.light.delivery.acknowledge(state::world::LuantiMapBlockPos::from_packet(*block)); }
+                        for block in &packet.blocks {
+                            let pos = state::world::LuantiMapBlockPos::from_packet(*block);
+                            if let Some(elapsed) = proxy_state.light.delivery.acknowledge(pos) {
+                                timings.mapblock_ack.record(elapsed);
+                            }
+                        }
                         if proxy_state.light.delivery.outstanding() < before {
                             last_ack_progress = tokio::time::Instant::now();
                         }
@@ -246,7 +258,7 @@ pub async fn client_handler(
                     if let ClientboundGamePacket::LevelChunkWithLight(chunk) = &**packet {
                         let started = trace_resources.then(std::time::Instant::now);
                         pending_terrain = s2c::world::prepare_level_chunk(
-                            chunk, &mc_client, proxy_state.player.current_dimension,
+                            chunk, &mc_client, proxy_state.player.current_dimension, proxy_state.light.trace.as_mut(),
                         ).map(PendingTerrain::Column);
                         if let Some(started) = started {
                             timings.chunk_prepare.record(started.elapsed());
@@ -310,6 +322,9 @@ pub async fn client_handler(
                     && work.send_next(luanti_conn, &mc_client, &mut proxy_state).await
                 {
                     pending_terrain = None;
+                    if let Some(since) = pending_since.take() {
+                        timings.terrain_publication.record(since.elapsed());
+                    }
                 }
                 if let Some(started) = started {
                     timings.terrain.record(started.elapsed());
@@ -321,15 +336,18 @@ pub async fn client_handler(
             _ = stream.next() => {
                 if let Some(last) = resource_sample.as_mut()
                     && last.elapsed() >= Duration::from_secs(1)
+                    && let Some(terrain_trace) = &proxy_state.light.trace
                 {
                     let (sections, payload_bytes) = proxy_state.light.usage();
                     info!("Resource sample: queue={} upstream_depth={} light_sections={sections} light_bytes={payload_bytes} queued_terrain_bytes={} resident_mapblocks={} ready_mapblocks={} outstanding_mapblocks={} active_spawners={}",
                         mc_conn.len() + chat_conn.len(), timings.upstream_depth, queued_terrain.get(),
                         proxy_state.light.delivery.resident_count(), proxy_state.light.delivery.ready_count(),
                         proxy_state.light.delivery.outstanding(), proxy_state.particles.active_count());
-                    info!("Timing sample (ns): control={:?} relay_wait={:?} terrain_turn={:?} chat_queue={:?} chat_dispatch={:?} credit_wait={:?} chunk_prepare={:?}",
+                    info!("Timing sample (ns): control={:?} relay_wait={:?} terrain_turn={:?} chat_queue={:?} chat_dispatch={:?} credit_wait={:?} chunk_prepare={:?} chunk_decode={:?} section_convert={:?} terrain_publication={:?} mapblock_ack={:?}",
                         timings.control.bins, timings.queue.bins, timings.terrain.bins,
-                        timings.chat_queue.bins, timings.chat_dispatch.bins, timings.credit_wait.bins, timings.chunk_prepare.bins);
+                        timings.chat_queue.bins, timings.chat_dispatch.bins, timings.credit_wait.bins, timings.chunk_prepare.bins,
+                        terrain_trace.chunk_decode.bins, terrain_trace.section_convert.bins,
+                        timings.terrain_publication.bins, timings.mapblock_ack.bins);
                     *last = std::time::Instant::now();
                 }
                 if hold.is_none() {
@@ -408,33 +426,6 @@ impl PendingTerrain {
     }
 }
 
-// Upper bounds in nanoseconds. The final bin holds all larger samples.
-const TIMING_BOUNDS: [u128; 11] = [
-    10_000,
-    25_000,
-    50_000,
-    100_000,
-    250_000,
-    500_000,
-    1_000_000,
-    2_000_000,
-    5_000_000,
-    20_000_000,
-    100_000_000,
-];
-
-#[derive(Default)]
-struct TimingHistogram {
-    bins: [u64; TIMING_BOUNDS.len() + 1],
-}
-
-impl TimingHistogram {
-    fn record(&mut self, elapsed: Duration) {
-        let index = TIMING_BOUNDS.partition_point(|&bound| elapsed.as_nanos() > bound);
-        self.bins[index] += 1;
-    }
-}
-
 #[derive(Default)]
 struct ResourceTimings {
     control: TimingHistogram,
@@ -444,6 +435,8 @@ struct ResourceTimings {
     chat_dispatch: TimingHistogram,
     credit_wait: TimingHistogram,
     chunk_prepare: TimingHistogram,
+    terrain_publication: TimingHistogram,
+    mapblock_ack: TimingHistogram,
     upstream_depth: usize,
 }
 
