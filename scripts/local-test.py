@@ -202,11 +202,11 @@ def verify_inventory(pumpkin, bridge, client, directory, timeout):
     print("Pumpkin kicked the player and the bridge disconnected the client", flush=True)
 
 
-def benchmark(args, stack, directory, environment, pumpkin, bridge, port):
+def benchmark(args, stack, directory, environment, pumpkin, bridge, port, bridge_pid):
     import csv
 
     def proc_sample():
-        raw = Path(f"/proc/{bridge.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        raw = Path(f"/proc/{bridge_pid}/stat").read_text().rsplit(")", 1)[1].split()
         return int(raw[11]) + int(raw[12]), int(raw[21]) * os.sysconf("SC_PAGE_SIZE"), int(raw[17])
 
     with (directory / "process.csv").open("w") as output:
@@ -509,9 +509,15 @@ enabled = false
         if args.mode == "status":
             return
 
-        bridge = start(stack, "bridge", [args.bridge, "--config", str(directory / "bridge.toml"),
-                       "--server", f"{'localhost' if args.mode == 'sessions' else '127.0.0.1'}:{mc}", "--port", str(luanti)],
-                       directory, bridge_environment)
+        bridge_command = [
+            args.bridge, "--config", str(directory / "bridge.toml"),
+            "--server", f"{'localhost' if args.mode == 'sessions' else '127.0.0.1'}:{mc}",
+            "--port", str(luanti),
+        ]
+        if args.heaptrack:
+            bridge_command[:0] = ["heaptrack", "--record-only", "--output",
+                                 str(directory / "heaptrack")]
+        bridge = start(stack, "bridge", bridge_command, directory, bridge_environment)
         bridge_log = directory / "bridge.log"
 
         def bridge_logged(message):
@@ -527,7 +533,23 @@ enabled = false
             verify_sessions(args, stack, directory, environment, pumpkin, bridge, luanti)
             return
         if args.mode == "benchmark":
-            benchmark(args, stack, directory, environment, pumpkin, bridge, luanti)
+            bridge_pid = bridge.pid
+            if args.heaptrack:
+                children = Path(f"/proc/{bridge.pid}/task/{bridge.pid}/children").read_text().split()
+                binary = Path(args.bridge).resolve() if "/" in args.bridge else Path(shutil.which(args.bridge)).resolve()
+                matches = [int(pid) for pid in children if Path(f"/proc/{pid}/exe").resolve() == binary]
+                if len(matches) != 1:
+                    raise RuntimeError("Could not identify the heaptrack bridge process")
+                bridge_pid = matches[0]
+            try:
+                benchmark(args, stack, directory, environment, pumpkin, bridge, luanti, bridge_pid)
+            finally:
+                if args.heaptrack and bridge.poll() is None:
+                    try:
+                        os.kill(bridge_pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    bridge.wait(timeout=args.timeout)
             return
         if args.mode == "inventory":
             fixture = args.inventory_fixture
@@ -614,7 +636,11 @@ def main():
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--benchmark-sessions", type=int, default=1,
                         help="Repeat a two-waypoint benchmark in one bridge process")
+    parser.add_argument("--heaptrack", action="store_true",
+                        help="Record a heaptrack heap profile of the bridge")
     args = parser.parse_args()
+    if args.heaptrack and args.mode != "benchmark":
+        parser.error("--heaptrack requires benchmark mode")
     if args.benchmark_sessions < 1 or (args.benchmark_sessions != 1 and args.mode != "benchmark"):
         parser.error("--benchmark-sessions requires benchmark mode and a positive count")
     if os.path.sep in args.bridge:

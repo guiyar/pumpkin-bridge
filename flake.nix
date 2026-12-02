@@ -174,6 +174,7 @@
           CARGO_PROFILE_RELEASE_INCREMENTAL = "true";
         };
         default = integrationShell pkgs.pumpkin pkgs.luanti [ ];
+        profile = integrationShell pkgs.pumpkin pkgs.luanti [ pkgs.heaptrack ];
         baseline = integrationShell baselinePumpkin baselineLuanti [ pkgs.openssl ];
       };
 

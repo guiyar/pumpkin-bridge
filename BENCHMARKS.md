@@ -379,3 +379,23 @@ one-second shutdown wait.
 The later cycles show much slower RSS growth than the early cycles. These
 samples cannot distinguish allocator retention from live allocations.
 Heap profiling and dependency-owned queue measurements remain open.
+
+### Live-heap profiling
+
+Run a short isolated profile with the pinned Nixpkgs Heaptrack package.
+
+```sh
+nix develop .#profile --command python3 scripts/local-test.py benchmark \
+  --heaptrack --benchmark-sessions 3 --bridge ./target/release/bridgetest \
+  --inventory-fixture "$fixture"
+nix develop .#profile --command heaptrack_print -f "$run/heaptrack.zst"
+```
+
+All three instrumented protocol 777 cycles completed. Heaptrack reported
+172.19 MB peak live heap, 269.93 MB peak instrumented RSS, and 3.73 MB of
+allocations still outstanding at process exit. The outstanding allocations
+can include process-lifetime state. The peak RSS includes profiling overhead
+and should not be compared directly with the uninstrumented RSS.
+Heaptrack's Massif timeline export crashed, so per-disconnect live heap
+remains unmeasured. A direct Valgrind Massif trial also failed before
+initial terrain after the instrumented session timed out.
