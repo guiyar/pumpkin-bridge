@@ -178,16 +178,7 @@ pub fn prepare_reset(
         "Unloading {} mapblocks for dimension change",
         positions.len()
     );
-    for id in particle_spawners.take_all() {
-        if conn
-            .send(ToClientCommand::DeleteParticlespawner(Box::new(
-                server_to_client::DeleteParticlespawnerSpec { server_id: id.0 },
-            )))
-            .is_err()
-        {
-            break;
-        }
-    }
+    s2c::particles::delete_spawners(conn, particle_spawners.take_all());
     positions.into_iter()
 }
 
@@ -664,16 +655,23 @@ impl PendingLight {
             return true;
         };
         if let Some(state::SectionLighting { sky, block }) = &self.resolved[index] {
+            let section = state::MinecraftSectionPos {
+                x: self.x,
+                y: self.base_y + index as i16,
+                z: self.z,
+            };
+            let restore_spawners = state::world::checked_mapblock(
+                section.x.into(),
+                section.y.into(),
+                section.z.into(),
+            )
+            .is_some_and(|pos| !proxy.light.delivery.is_resident(pos));
             initialize_16node_chunk(
-                state::MinecraftSectionPos {
-                    x: self.x,
-                    y: self.base_y + index as i16,
-                    z: self.z,
-                },
+                section,
                 conn,
                 nodes,
                 self.is_nether,
-                false,
+                restore_spawners,
                 Some((sky, block)),
                 SectionResources {
                     light: &mut proxy.light,

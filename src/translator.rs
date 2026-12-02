@@ -195,7 +195,9 @@ pub async fn client_handler(
                         for block in &packet.blocks {
                             let pos = state::world::LuantiMapBlockPos::from_packet(*block);
                             proxy_state.light.delivery.invalidate(pos);
-                            proxy_state.light.remove_section(pos.minecraft_section());
+                            let section = pos.minecraft_section();
+                            proxy_state.light.remove_section(section);
+                            s2c::particles::delete_spawners(luanti_conn, proxy_state.particles.take_section(section));
                         }
                     }
                     ToServerCommand::Playerpos(_) | ToServerCommand::Interact(_) | ToServerCommand::Damage(_)
@@ -267,6 +269,7 @@ pub async fn client_handler(
                         proxy_state.light.delivery.forget_column(pos.into_packet().x, pos.into_packet().z);
                         let section = pos.minecraft_section();
                         proxy_state.light.forget_column(section.x, section.z);
+                        s2c::particles::delete_spawners(luanti_conn, proxy_state.particles.take_column(section.x, section.z));
                     }
                     let respawn = matches!(&**packet, ClientboundGamePacket::Respawn(_));
                     let teleport = match &**packet {
