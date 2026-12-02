@@ -19,6 +19,10 @@ pub struct ParticleSpawnerState {
 }
 
 impl ParticleSpawnerState {
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+
     pub fn get(&self, pos: &BlockPos) -> Option<ActiveSpawner> {
         self.active.get(pos).cloned()
     }

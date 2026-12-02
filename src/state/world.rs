@@ -224,6 +224,14 @@ pub struct TerrainDelivery {
 }
 
 impl TerrainDelivery {
+    pub fn resident_count(&self) -> usize {
+        self.resident.len()
+    }
+
+    pub fn ready_count(&self) -> usize {
+        self.available.len()
+    }
+
     pub fn outstanding(&self) -> usize {
         self.outstanding
     }
