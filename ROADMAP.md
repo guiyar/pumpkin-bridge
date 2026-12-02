@@ -105,11 +105,11 @@ needed for complete Mineclonia integration.
     order and keep chat responsive while terrain is pending. Compare
     control progress and initial load across repeated runs.
     See [scheduling measurements](BENCHMARKS.md#terrain-scheduling-stage-measurements).
-  - [ ] Resolve the remaining control latency outliers and measure the
-    time inside Azalea's producer queue and Luanti's transport, including
-    serialization and compression. The current MapBlock acknowledgement
-    measurement combines downstream stages. Attribute CPU and allocations
-    to bridge code, Azalea, and Bevy ECS before proposing replacements.
+  - [x] Measure Azalea enqueue-to-relay and Luanti transport queueing,
+    serialization, and compression with an isolated diagnostic build.
+    See [dependency timing results](BENCHMARKS.md#dependency-timing-build).
+  - [ ] Attribute remaining control latency outliers and profile CPU and
+    allocations in Azalea and Bevy ECS before proposing changes there.
   - [ ] Remove duplicate chunk decoding where an Azalea snapshot can be tied
     to the matching packet and world. Reduce remaining world and lighting
     copies and benchmark uniform-section fills against the reference output.

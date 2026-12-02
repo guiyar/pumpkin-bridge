@@ -51,9 +51,32 @@ def summarize_log_metrics(bridge, client):
         print(f"chat_rtt {phase}: n={len(values)} p95_ns={values[math.ceil(len(values) * 0.95) - 1]}")
 
 
+def summarize_dependency_timings(bridge):
+    pending = {}
+    phases = {}
+    for line in bridge.splitlines():
+        event = re.search(r"Dependency (enqueue|dequeue): (packet|chat)=(\d+) unix_ns=(\d+)", line)
+        if event:
+            direction, kind, packet, timestamp = event.groups()
+            key = (kind, packet)
+            timestamp = int(timestamp)
+            if direction == "enqueue":
+                pending[key] = timestamp
+            elif (sent := pending.pop(key, None)) is not None and timestamp >= sent:
+                phases.setdefault(f"azalea_{kind}_queue_ns", []).append(timestamp - sent)
+        for metric, value in re.findall(r"Dependency timing: (\w+)=(\d+)", line):
+            phases.setdefault(metric, []).append(int(value))
+    for metric, samples in sorted(phases.items()):
+        samples.sort()
+        print(f"{metric}: n={len(samples)} p50={median(samples):.0f} "
+              f"p95={samples[math.ceil(0.95 * len(samples)) - 1]}")
+
+
+
 def summarize_reclamation(directory, process):
     outcomes = sorted(directory.glob("outcome-*.json"))
-    sessions = (directory / "bridge.log").read_text(errors="replace").split("Session ended")
+    bridge_log = (directory / "bridge.log").read_text(errors="replace")
+    sessions = bridge_log.split("Session ended")
     print(directory)
     for index, path in enumerate(outcomes):
         session_id = int(path.stem.rsplit("-", 1)[1])
@@ -74,6 +97,7 @@ def summarize_reclamation(directory, process):
             **result,
         }
         print(json.dumps(data, sort_keys=True))
+    summarize_dependency_timings(bridge_log)
 
 
 
@@ -120,7 +144,9 @@ def summarize(directory):
     client_log = (directory / "runtime.log").read_text()
     bridge_log = directory / "bridge.log"
     if bridge_log.is_file():
-        summarize_log_metrics(bridge_log.read_text(errors="replace"), client_log)
+        bridge = bridge_log.read_text(errors="replace")
+        summarize_log_metrics(bridge, client_log)
+        summarize_dependency_timings(bridge)
     for line in client_log.splitlines():
         if line.startswith("BENCH ") and not line.startswith("BENCH chat_rtt "):
             print(line)

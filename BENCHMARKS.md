@@ -347,6 +347,25 @@ chat RTT in all three pairs. Initial terrain loading was faster in two
 pairs. The prioritized relay wait p95 was at most 0.25 ms in each run.
 The remaining connected RTT includes delivery after the bridge handoff.
 
+### Priority 1 scheduling changes
+
+A pending column, light update, section update, or reset kept the ordinary
+upstream receiver closed until publication finished. Once the MapBlock
+credit window filled, control events behind that pending work waited even
+when their own handlers were fast. The bridge now reads display-only
+Azalea chat from a separate FIFO while terrain is pending. The two FIFOs
+share the existing overload limit.
+
+World events still use one ordered FIFO. Same-world teleport replaces
+the held destination and gates movement on acknowledgements for that
+destination. Terrain prepared before a teleport finishes in packet order
+and remains valid in the same world. A dimension change drains prior
+publication in order, clears terrain readiness and lighting, invalidates
+old acknowledgement credits, and queues the old MapBlock reset before
+publishing new-world terrain. Disconnect and acknowledgement timeout end
+the session and drop its pending terrain. There are no conversion workers
+that can publish into a later session or world.
+
 ### Terrain scheduling stage measurements
 
 Two short protocol 777 sessions completed against the same isolated
@@ -372,6 +391,51 @@ chat relay outliers above 100 ms (9 and 8 dispatch samples), so the
 long-run chat improvement does not establish a tail-latency guarantee.
 The stock Luanti multi-window Nether transition passed with the probes.
 
+
+### Dependency timing build
+
+The diagnostic build adds probes to disposable copies of the two Git
+dependencies selected by the locked Cargo graph. It leaves the normal
+checkout, lockfile and release binary intact. Use an empty scratch
+location for preparation and retain it and the diagnostic target
+directory for repeat runs.
+
+```sh
+nix develop .#rust --command python3 scripts/prepare-scheduling-trace.py "$scratch"
+nix develop .#rust --command bash -c   'cd "$1/project" && cargo build --release --offline --target-dir "$2" -j 2'   bash "$scratch" "$diagnostic_target"
+PUMPKINBRIDGE_DEPENDENCY_TRACE=1 nix develop --command   python3 scripts/local-test.py benchmark --benchmark-sessions 2   --bridge "$diagnostic_target/release/bridgetest" --inventory-fixture "$fixture"
+nix develop --command python3 scripts/summarize-runtime.py "$run"
+```
+
+The probes timestamp raw packet and formatted chat events at Azalea
+enqueue and bridge dequeue. For Luanti they measure command queue wait,
+command serialization and fragmentation, MapBlock zstd compression,
+reliable first-send queue wait, and socket queue wait through UDP handoff.
+MapBlock compression is inside command serialization. Reliable and socket
+measurements are per datagram. The synchronous trace writes add overhead,
+so use the normal release measurements to compare scheduling policies.
+
+Both two-waypoint diagnostic sessions completed the protocol 777 route.
+The table pools samples from those two sessions.
+
+| Dependency stage | Samples | p50 | p95 |
+| --- | ---: | ---: | ---: |
+| Azalea raw packet queue | 1,602 | 8.49 ms | 572.85 ms |
+| Azalea chat event queue | 17 | 3.50 ms | 44.98 ms |
+| Luanti controller queue | 16,307 | 11.41 ms | 113.29 ms |
+| Luanti command serialization and fragmentation | 16,307 | 0.25 ms | 2.80 ms |
+| MapBlock compression operation | 31,063 | 0.20 ms | 2.01 ms |
+| Luanti reliable first-send queue | 25,484 | 0.005 ms | 0.12 ms |
+| Luanti socket queue through UDP handoff | 41,387 | 8.41 ms | 115.92 ms |
+
+Queueing dominated the measured tail. The largest individual diagnostic
+interval was the Azalea raw packet queue. On the downstream side, the
+controller and socket queues showed much longer waits than encoding and
+compression. Together with the normal release runs, this supports retaining
+the separate chat FIFO and preserving packet order for world events.
+Investigate dependency queue pressure before parallelizing conversion.
+These are independent distributions, and the 17 chat samples are too
+few to establish a sustained tail-latency bound.
 
 The resource trace also samples queued terrain buffer bytes, resident and
 ready MapBlocks, outstanding MapBlock acknowledgements, and active particle
