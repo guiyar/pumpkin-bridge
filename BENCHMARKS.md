@@ -257,3 +257,97 @@ The run does not attribute that delay to a specific queue or component.
 
 Initial terrain footprint took 5.76 s. Peak sampled relay depth was 131.
 Peak traversal RSS was 195.88 MiB, and post-disconnect RSS held at 194.80 MiB.
+
+### Comparing chat scheduling
+
+Run the benchmark command above with `PUMPKINBRIDGE_TRACE_ORDERED_CHAT=1`
+for ordered chat and with that variable unset for the separate chat queue.
+Both modes use the same release binary and world fixture. Alternate the two
+modes across three trials and summarize each run with
+`scripts/summarize-runtime.py`.
+
+`chat_queue` measures relay enqueue to chat dispatch. `chat_dispatch`
+ends when chat is handed to the Luanti transport. `credit_wait` measures
+continuous intervals when pending terrain cannot publish because the
+MapBlock window is full. `chunk_prepare` includes chunk and lighting decode.
+`terrain_turn` includes bridge-side conversion and handoff to the transport.
+The Azalea queue depth is sampled when the relay reads an event. Azalea
+enqueue timestamps and Luanti transport serialization and queue times
+are unavailable through the pinned public APIs. Client chat RTT includes
+both transport paths and Pumpkin.
+
+The first prioritized graphical traversal and the ordered comparison both
+ended at the existing 4,096-event overload limit before Pumpkin confirmed a
+grounded chunk crossing. A subsequent prioritized run completed that
+crossing. This workload can still overload the ordered world queue in
+either mode.
+The prioritized build also passed the session, dimension and inventory
+fixtures against the Nixpkgs protocol 777 server.
+
+The host may have suspended during the first batch. The figures below are
+provisional and excluded from the scheduling decision. The rerun checks
+Linux boot time against monotonic time to detect suspend.
+
+The first pair completed all 18 waypoints and received 16,089 distinct
+MapBlocks in each mode.
+
+| Metric | Ordered | Prioritized |
+| --- | ---: | ---: |
+| Initial 3 × 3 footprint | 5.21 s | 6.28 s |
+| Connected chat RTT p95 | 1,184 ms | 2,024 ms |
+| Traversal chat RTT p95 | 83.2 ms | 75.4 ms |
+| Bridge chat relay wait p95 | ≤0.25 ms | ≤0.10 ms |
+| Peak sampled relay depth | 93 | 320 |
+
+The first pair showed shorter bridge-side chat queue waits and longer
+connected-phase round trips with prioritization. Relay wait combines
+both phases, so its percentile can hide delays concentrated in initial
+loading. Repeat trials are needed to separate scheduling effects from
+run-to-run variation.
+
+### Suspend-checked rerun
+
+Two pairs completed all 18 waypoints with no detected host suspend.
+Both runs in the third pair stalled before the starting teleport. The
+fixture was discarding MapBlocks without acknowledging them during that
+wait, which could exhaust the bridge's fixed acknowledgement window.
+
+| Pair | Chat scheduling | Initial footprint | Connected chat RTT p95 | Traversal chat RTT p95 | Chat relay wait p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Ordered | 5.19 s | 5,533 ms | 78.3 ms | >100 ms |
+| 1 | Prioritized | 5.51 s | 2,707 ms | 78.9 ms | ≤0.25 ms |
+| 2 | Ordered | 2.21 s | 6,053 ms | 77.7 ms | >100 ms |
+| 2 | Prioritized | 2.71 s | 302 ms | 74.0 ms | ≤0.10 ms |
+
+Keep prioritization enabled for the next comparison. It reduced connected
+chat RTT in both completed pairs while initial terrain loading took
+0.31–0.49 s longer. The corrected fixture must repeat the comparison
+before closing the scheduling milestone.
+
+With the corrected acknowledgement fixture, all six runs completed the
+18-waypoint route with no detected suspend.
+
+| Pair | Initial footprint ordered / prioritized | Connected chat RTT p95 ordered / prioritized | Traversal chat RTT p95 ordered / prioritized |
+| --- | ---: | ---: | ---: |
+| 1 | 7.41 / 4.68 s | 4,784 / 4,196 ms | 82.1 / 75.4 ms |
+| 2 | 4.48 / 5.22 s | 4,263 / 1,348 ms | 80.8 / 73.3 ms |
+| 3 | 5.49 / 4.84 s | 5,878 / 307 ms | 79.0 / 75.8 ms |
+
+Prioritized chat remains the default. It reduced connected and traversal
+chat RTT in all three pairs. Initial terrain loading was faster in two
+pairs. The prioritized relay wait p95 was at most 0.25 ms in each run.
+The remaining connected RTT includes delivery after the bridge handoff.
+
+The resource trace also samples queued terrain buffer bytes, resident and
+ready MapBlocks, outstanding MapBlock acknowledgements, and active particle
+spawner positions. The terrain byte count covers chunk buffers, light
+arrays, and section update entries in the bridge relay. It excludes
+Azalea's producer queue, allocation overhead, and downstream transport
+buffers.
+
+One prioritized 18-waypoint run sampled 5.20 MiB of queued terrain buffers,
+16,104 resident MapBlocks, 7,896 ready MapBlocks, the full 256-credit
+window, and 50 active particle-spawner positions. Peak RSS was 197.83 MiB
+and post-disconnect RSS was 196.73 MiB. The headless fixture acknowledges
+terrain without simulating Luanti client eviction. These are workload
+observations. They do not establish memory caps or live heap retention.
