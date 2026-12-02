@@ -131,6 +131,41 @@ async fn craft_then_disconnect() {
     println!("Fixture observed upstream-initiated disconnect");
 }
 
+#[tokio::test]
+#[ignore = "requires the isolated Pumpkin and bridge started by scripts/local-test.py"]
+async fn acknowledgement_stall_then_reconnect() {
+    let (mut stalled, _) = connect_ready().await;
+    tokio::time::timeout(Duration::from_secs(45), async {
+        let mut received_terrain = false;
+        loop {
+            match stalled.recv().await {
+                Ok(ToClientCommand::Blockdata(_)) => received_terrain = true,
+                Ok(_) => {}
+                Err(_) => {
+                    assert!(received_terrain);
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("stalled session did not close");
+    drop(stalled);
+
+    let (mut recovered, _) = connect_ready().await;
+    loop {
+        match receive(&mut recovered, "terrain after a stalled session").await {
+            ToClientCommand::Blockdata(packet) => recovered
+                .send(ToServerCommand::GotBlocks(Box::new(GotBlocksSpec {
+                    blocks: vec![packet.pos],
+                })))
+                .unwrap(),
+            ToClientCommand::MovePlayer(_) => break,
+            _ => {}
+        }
+    }
+}
+
 async fn connect_ready() -> (LuantiClient, std::time::Instant) {
     let address = std::env::var("PUMPKINBRIDGE_TEST_ADDRESS")
         .unwrap()

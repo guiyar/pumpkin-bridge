@@ -451,7 +451,7 @@ const MAX_UPSTREAM_EVENTS: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
 enum UpstreamRelayError {
-    #[error("Minecraft event queue exceeded the session limit ({0} events)")]
+    #[error("Minecraft bridge relay exceeded the session limit ({0} events)")]
     Overloaded(usize),
     #[error("Minecraft disconnected")]
     Disconnected,
@@ -516,15 +516,15 @@ fn relay_events(
                 return;
             }
             let upstream_depth = upstream.len() + 1;
-            let depth = upstream_depth
-                + (MAX_UPSTREAM_EVENTS - sender.capacity())
-                + (MAX_UPSTREAM_EVENTS - chat_sender.capacity());
-            if depth > MAX_UPSTREAM_EVENTS {
-                let _ = failure.send(UpstreamRelayError::Overloaded(depth));
-                return;
-            }
             if matches!(event, azalea::Event::Tick) {
                 continue;
+            }
+            // Only retained relay events consume the shared capacity.
+            let depth = MAX_UPSTREAM_EVENTS - sender.capacity() + MAX_UPSTREAM_EVENTS
+                - chat_sender.capacity();
+            if depth >= MAX_UPSTREAM_EVENTS {
+                let _ = failure.send(UpstreamRelayError::Overloaded(depth + 1));
+                return;
             }
             let destination = if prioritize_chat && matches!(event, azalea::Event::Chat(_)) {
                 &chat_sender
@@ -592,16 +592,36 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn relay_reports_overload_without_delivering_reordered_events() {
-        tokio::task::LocalSet::new().run_until(async {
-            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-            for _ in 0..=MAX_UPSTREAM_EVENTS {
-                sender.send(azalea::Event::Tick).unwrap();
-            }
-            let (mut events, _chats, failure) = relay_events(receiver, false, true, Default::default());
-            assert!(matches!(failure.await.unwrap(), UpstreamRelayError::Overloaded(depth) if depth == MAX_UPSTREAM_EVENTS + 1));
-            assert!(events.recv().await.is_none());
-        }).await;
+    async fn upstream_burst_drains_without_triggering_relay_overload() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+                sender.send(azalea::Event::Init).unwrap();
+                for _ in 0..=MAX_UPSTREAM_EVENTS {
+                    sender.send(azalea::Event::Tick).unwrap();
+                }
+                sender.send(azalea::Event::Spawn).unwrap();
+                let (mut events, _chats, mut failure) =
+                    relay_events(receiver, false, true, Default::default());
+                assert!(matches!(
+                    events.recv().await.unwrap().0,
+                    azalea::Event::Init
+                ));
+                assert!(matches!(
+                    events.recv().await.unwrap().0,
+                    azalea::Event::Spawn
+                ));
+                assert!(matches!(
+                    failure.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                ));
+                sender.send(azalea::Event::Disconnect(None)).unwrap();
+                assert!(matches!(
+                    failure.await.unwrap(),
+                    UpstreamRelayError::Disconnected
+                ));
+            })
+            .await;
     }
 
     fn chat(text: &str) -> azalea::Event {
