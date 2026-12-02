@@ -230,15 +230,23 @@ async fn runtime_benchmark() {
     .await
     .expect("initial 3x3 MapBlock footprint did not arrive");
     println!("BENCH terrain {} {}", initial.0, initial.1);
-    while let ToClientCommand::MovePlayer(packet) = loop {
-        let packet = receive(&mut client, "benchmark start teleport").await;
-        if matches!(packet, ToClientCommand::MovePlayer(_)) {
-            break packet;
-        }
-    } {
-        position = packet.pos;
-        if (position - glam::vec3(-170.0, 1695.0, 470.0)).length() < 1.0 {
-            break;
+    loop {
+        match receive(&mut client, "benchmark start teleport").await {
+            ToClientCommand::MovePlayer(packet) => {
+                position = packet.pos;
+                if (position - glam::vec3(-170.0, 1695.0, 470.0)).length() < 1.0 {
+                    break;
+                }
+            }
+            ToClientCommand::Blockdata(packet) => {
+                blocks.insert(packet.pos);
+                client
+                    .send(ToServerCommand::GotBlocks(Box::new(GotBlocksSpec {
+                        blocks: vec![packet.pos],
+                    })))
+                    .expect("acknowledging terrain while waiting for the benchmark teleport");
+            }
+            _ => {}
         }
     }
     println!("BENCH connected");
