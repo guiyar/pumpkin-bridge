@@ -351,3 +351,31 @@ window, and 50 active particle-spawner positions. Peak RSS was 197.83 MiB
 and post-disconnect RSS was 196.73 MiB. The headless fixture acknowledges
 terrain without simulating Luanti client eviction. These are workload
 observations. They do not establish memory caps or live heap retention.
+
+### Sequential session reclamation
+
+```sh
+nix develop --command python3 scripts/local-test.py benchmark \
+  --benchmark-sessions 20 --bridge ./target/release/bridgetest \
+  --inventory-fixture "$fixture"
+nix develop --command python3 scripts/summarize-runtime.py "$run"
+```
+
+All 20 protocol 777 cycles completed the two-waypoint route, with Pumpkin
+confirming both teleports in every cycle. One bridge process and one
+isolated Pumpkin server served the entire run. The process had eight
+threads at peak and returned to seven after each disconnect. Cleanup was
+observed within 1.01–1.05 s of client disconnect, including the fixture's
+one-second shutdown wait.
+
+| Sample | Result |
+| --- | ---: |
+| Post-disconnect RSS, cycle 1 | 196.38 MiB |
+| Post-disconnect RSS, cycle 10 | 230.48 MiB |
+| Post-disconnect RSS, cycle 20 | 232.07 MiB |
+| Peak process RSS | 253.34 MiB |
+| Peak sampled queued terrain data | 19.67 MiB |
+
+The later cycles show much slower RSS growth than the early cycles. These
+samples cannot distinguish allocator retention from live allocations.
+Heap profiling and dependency-owned queue measurements remain open.

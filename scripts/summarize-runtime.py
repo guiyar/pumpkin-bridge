@@ -51,8 +51,37 @@ def summarize_log_metrics(bridge, client):
         print(f"chat_rtt {phase}: n={len(values)} p95_ns={values[math.ceil(len(values) * 0.95) - 1]}")
 
 
+def summarize_reclamation(directory, process):
+    outcomes = sorted(directory.glob("outcome-*.json"))
+    sessions = (directory / "bridge.log").read_text(errors="replace").split("Session ended")
+    print(directory)
+    for index, path in enumerate(outcomes):
+        session_id = int(path.stem.rsplit("-", 1)[1])
+        rows = [row for row in process if int(row["session"]) == session_id]
+        post = [row for row in rows if row["phase"] == "post_disconnect"]
+        result = json.loads(path.read_text())
+        peaks = {}
+        for sample in re.findall(r"Resource sample: ([^\n]+)", sessions[index]):
+            for metric, value in re.findall(r"(\w+)=(\d+)", sample):
+                peaks[metric] = max(peaks.get(metric, 0), int(value))
+        data = {
+            "session": session_id,
+            "peak_rss_bytes": max(int(row["rss_bytes"]) for row in rows),
+            "peak_threads": max(int(row["threads"]) for row in rows),
+            "last_post_disconnect_rss_bytes": int(post[-1]["rss_bytes"]) if post else None,
+            "last_post_disconnect_threads": int(post[-1]["threads"]) if post else None,
+            "resource_peaks": peaks,
+            **result,
+        }
+        print(json.dumps(data, sort_keys=True))
+
+
+
 def summarize(directory):
     process = read_csv(directory / "process.csv")
+    if any(directory.glob("outcome-*.json")):
+        summarize_reclamation(directory, process)
+        return
     runtime_path = directory / "runtime.csv"
     runtime = read_csv(runtime_path) if runtime_path.is_file() else []
     outcome_path = directory / "outcome.json"

@@ -207,85 +207,113 @@ def benchmark(args, stack, directory, environment, pumpkin, bridge, port):
 
     def proc_sample():
         raw = Path(f"/proc/{bridge.pid}/stat").read_text().rsplit(")", 1)[1].split()
-        return int(raw[11]) + int(raw[12]), int(raw[21]) * os.sysconf("SC_PAGE_SIZE")
-
-    def command(text):
-        pumpkin.stdin.write(f"{text}\n".encode())
-        pumpkin.stdin.flush()
+        return int(raw[11]) + int(raw[12]), int(raw[21]) * os.sysconf("SC_PAGE_SIZE"), int(raw[17])
 
     with (directory / "process.csv").open("w") as output:
         rows = csv.writer(output)
-        rows.writerow(("monotonic_s", "phase", "cpu_ticks", "rss_bytes"))
-        def sample(phase):
+        rows.writerow(("monotonic_s", "phase", "cpu_ticks", "rss_bytes", "threads", "session"))
+        def sample(phase, session=0):
             if bridge.poll() is not None:
                 raise RuntimeError(f"Bridge exited during {phase}")
-            rows.writerow((time.monotonic(), phase, *proc_sample()))
+            rows.writerow((time.monotonic(), phase, *proc_sample(), session))
             output.flush()
 
         for _ in range(30):
             sample("idle")
             time.sleep(1)
-        fixture = args.inventory_fixture
-        command_line = [
-            "cargo", "test", "--release", "--locked", "--test", "pumpkin_inventory",
-            "runtime_benchmark", "--", "--ignored", "--nocapture",
-        ] if fixture is None else [str(fixture.resolve()), "runtime_benchmark", "--ignored", "--nocapture"]
-        client = start(stack, "runtime", command_line, directory, {**environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{port}"},
-            cwd=Path(__file__).resolve().parents[1])
-        phase = "initial"
-        positioned = False
-        progress_time = None
-        waypoint = 0
-        deadline = time.monotonic() + 600
-        while client.poll() is None and time.monotonic() < deadline:
-            report = (directory / "runtime.log").read_text(errors="replace")
-            if "BENCH disconnect" in report:
-                break
-            if "BENCH terrain" in report and not positioned:
-                command("gamemode spectator BridgeSmoke")
-                command("tp BridgeSmoke 16.5 170 47.5 0 0")
-                positioned = True
-            if "BENCH traversal" in report:
-                phase = "traversal"
-                if progress_time is None:
-                    progress_time = time.monotonic() + 5
-            elif "BENCH connected" in report:
-                phase = "connected"
-            if progress_time is not None and waypoint < 18 and time.monotonic() >= progress_time:
-                waypoint += 1
-                command(f"tp BridgeSmoke 16.5 170 {47.5 + 16 * waypoint} 0 0")
-                progress_time += 15
-            if bridge.poll() is not None and "BENCH disconnect" in (directory / "runtime.log").read_text(errors="replace"):
-                break
-            sample(phase)
+        sessions = args.benchmark_sessions
+        results = []
+        for session in range(1, sessions + 1):
+            results.append(run_benchmark_session(args, stack, directory, environment,
+                                                 pumpkin, bridge, port, session, sample))
+        if sessions > 1:
+            (directory / "reclamation.json").write_text(json.dumps(results, indent=2))
+
+
+def run_benchmark_session(args, stack, directory, environment, pumpkin, bridge, port, session, sample):
+    brief = args.benchmark_sessions > 1
+    label = f"runtime-{session:02}" if brief else "runtime"
+    runtime_log = directory / f"{label}.log"
+    bridge_log = directory / "bridge.log"
+    server_log = directory / "pumpkin.log"
+    bridge_offset = bridge_log.stat().st_size
+    server_offset = server_log.stat().st_size
+
+    def log_since(path, offset):
+        with path.open("rb") as log:
+            log.seek(offset)
+            return log.read().decode(errors="replace")
+
+    def command(text):
+        pumpkin.stdin.write(f"{text}\n".encode())
+        pumpkin.stdin.flush()
+
+    fixture = args.inventory_fixture
+    command_line = [
+        "cargo", "test", "--release", "--locked", "--test", "pumpkin_inventory",
+        "runtime_benchmark", "--", "--ignored", "--nocapture",
+    ] if fixture is None else [str(fixture.resolve()), "runtime_benchmark", "--ignored", "--nocapture"]
+    client = start(stack, label, command_line, directory, {
+        **environment, "PUMPKINBRIDGE_TEST_ADDRESS": f"127.0.0.1:{port}",
+        "PUMPKINBRIDGE_BENCH_BRIEF": "1" if brief else "0",
+    },
+        cwd=Path(__file__).resolve().parents[1])
+    phase = "initial"
+    positioned = False
+    progress_time = None
+    waypoint = 0
+    waypoints = 2 if brief else 18
+    deadline = time.monotonic() + 600
+    while client.poll() is None and time.monotonic() < deadline:
+        report = runtime_log.read_text(errors="replace")
+        if "BENCH disconnect" in report:
+            break
+        if "BENCH terrain" in report and not positioned:
+            command("gamemode spectator BridgeSmoke")
+            command("tp BridgeSmoke 16.5 170 47.5 0 0")
+            positioned = True
+        if "BENCH traversal" in report:
+            phase = "traversal"
+            if progress_time is None:
+                progress_time = time.monotonic() + 5
+        elif "BENCH connected" in report:
+            phase = "connected"
+        if progress_time is not None and waypoint < waypoints and time.monotonic() >= progress_time:
+            waypoint += 1
+            command(f"tp BridgeSmoke 16.5 170 {47.5 + 16 * waypoint} 0 0")
+            progress_time += 15
+        sample(phase, session)
+        time.sleep(1)
+    if client.wait(timeout=10):
+        raise RuntimeError("Headless runtime fixture failed")
+    report = runtime_log.read_text(errors="replace")
+    disconnect = int(re.search(r"BENCH disconnect (\d+)", report)[1])
+    deadline = time.monotonic() + args.timeout
+    while bridge.poll() is None and "Session ended" not in log_since(bridge_log, bridge_offset):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Bridge did not finish the benchmark session")
+        time.sleep(0.1)
+    cleanup_delay = (time.time_ns() - disconnect) / 1e9
+    exit_code = bridge.poll()
+    if exit_code is None:
+        for _ in range(3 if brief else 10):
+            sample("post_disconnect", session)
             time.sleep(1)
-        if client.wait(timeout=10):
-            raise RuntimeError("Headless runtime fixture failed")
-        report = (directory / "runtime.log").read_text(errors="replace")
-        disconnect = int(re.search(r"BENCH disconnect (\d+)", report)[1])
-        deadline = time.monotonic() + args.timeout
-        while bridge.poll() is None and "Session ended" not in (directory / "bridge.log").read_text(errors="replace"):
-            if time.monotonic() >= deadline:
-                raise RuntimeError("Bridge did not finish the benchmark session")
-            time.sleep(0.1)
-        cleanup_delay = (time.time_ns() - disconnect) / 1e9
-        exit_code = bridge.poll()
-        if exit_code is None:
-            for _ in range(10):
-                sample("post_disconnect")
-                time.sleep(1)
-        server_report = (directory / "pumpkin.log").read_text(errors="replace")
-        route_complete = all(
-            f"Teleported BridgeSmoke to 16.5, 170, {47.5 + 16 * step}" in server_report
-            for step in range(1, 19)
-        ) and re.search(r"BENCH traversal_end \d+ Vec3\(-170\.0, [^,]+, 3350\.0\)", report) is not None
-        result = {"bridge_exit": exit_code, "exit_after_client_upper_bound_s": cleanup_delay,
-                  "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK"),
-                  "route_progress": route_complete}
-        (directory / "outcome.json").write_text(json.dumps(result, indent=2))
-        if exit_code or not result["route_progress"]:
-            raise RuntimeError(f"Invalid runtime benchmark run: {result}")
-        print(result, flush=True)
+    server_report = log_since(server_log, server_offset)
+    route_complete = all(
+        f"Teleported BridgeSmoke to 16.5, 170, {47.5 + 16 * step}" in server_report
+        for step in range(1, waypoints + 1)
+    ) and re.search(r"BENCH traversal_end \d+ Vec3\(-170\.0, [^,]+, "
+                    + re.escape(f"{470.0 + 160 * waypoints:.1f}") + r"\)", report) is not None
+    result = {"bridge_exit": exit_code, "exit_after_client_upper_bound_s": cleanup_delay,
+              "cpu_ticks_per_second": os.sysconf("SC_CLK_TCK"),
+              "route_progress": route_complete}
+    outcome = f"outcome-{session:02}.json" if brief else "outcome.json"
+    (directory / outcome).write_text(json.dumps(result, indent=2))
+    if exit_code is not None or not result["route_progress"]:
+        raise RuntimeError(f"Invalid runtime benchmark run: {result}")
+    print(result, flush=True)
+    return result
 
 
 def verify_sessions(args, stack, directory, environment, pumpkin, bridge, port):
@@ -584,7 +612,11 @@ def main():
     parser.add_argument("--luanti-port", type=int, default=0)
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--benchmark-sessions", type=int, default=1,
+                        help="Repeat a two-waypoint benchmark in one bridge process")
     args = parser.parse_args()
+    if args.benchmark_sessions < 1 or (args.benchmark_sessions != 1 and args.mode != "benchmark"):
+        parser.error("--benchmark-sessions requires benchmark mode and a positive count")
     if os.path.sep in args.bridge:
         args.bridge = str(Path(args.bridge).resolve())
     # Nix develop may remove its own TMPDIR when the shell exits.
