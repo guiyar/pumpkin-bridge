@@ -389,17 +389,26 @@ end)
     wait_for(bridge, args.timeout, lambda: "TerrainFixture left the game" in server_log.read_text(),
              "the setup client disconnecting")
     set_spawn(12, 74, 41)
+    spawn_started = time.monotonic_ns()
     first = launch("ColdSpawn")
+    print(f"Cold spawn launch to grounded client: {(time.monotonic_ns() - spawn_started) / 1e6:.1f} ms",
+          flush=True)
     release_count = bridge_log.read_text().count("Released player position after terrain acknowledgement")
     initial_log = (directory / "ColdSpawn.log").read_text()
     destination = r"TOCLIENT_MOVE_PLAYER pos=\(-2570(?:\.0+)?,\s*1605(?:\.0+)?,\s*480(?:\.0+)?\)"
     if re.search(destination, initial_log):
         raise RuntimeError("Remote destination was already visited")
+    trace_teleport = bool(os.environ.get("PUMPKINBRIDGE_TRACE_COLD_TELEPORT"))
+    if trace_teleport:
+        suspend_delta = time.clock_gettime_ns(time.CLOCK_BOOTTIME) - time.monotonic_ns()
+        print(f"Cold trace: fixture_command unix_ns={time.time_ns()}", flush=True)
     teleport_started = time.monotonic_ns()
     command("tp ColdSpawn 256.5 161 48.5 0 0")
     wait_for(first, args.timeout, lambda: re.search(destination,
              (directory / "ColdSpawn.log").read_text()), "Luanti reaching a cold destination")
     teleport_seen = time.monotonic_ns()
+    if trace_teleport:
+        print(f"Cold trace: client_position_observed unix_ns={time.time_ns()}", flush=True)
     if bridge_log.read_text().count("Released player position after terrain acknowledgement") <= release_count:
         raise RuntimeError("The remote teleport bypassed the terrain gate")
 
@@ -421,8 +430,14 @@ end)
         command("execute if entity @a[name=ColdSpawn,x=256,y=161,z=50,dx=1,dy=0,dz=2] run say cold-teleport-walked")
         return "cold-teleport-walked" in (directory / "ColdSpawn.log").read_text()
     wait_for(first, args.timeout, walked, "Pumpkin confirming movement after the cold teleport")
+    if trace_teleport:
+        suspended = time.clock_gettime_ns(time.CLOCK_BOOTTIME) - time.monotonic_ns() - suspend_delta
+        print(f"Cold trace: pumpkin_movement_observed unix_ns={time.time_ns()} suspend_ns={suspended}",
+              flush=True)
     print(f"Cold teleport command to client position: {(teleport_seen - teleport_started) / 1e6:.1f} ms; "
           f"command to confirmed movement: {(time.monotonic_ns() - teleport_started) / 1e6:.1f} ms", flush=True)
+    if args.cold_teleport_only:
+        return
     first.terminate()
     wait_for(bridge, args.timeout, lambda: "ColdSpawn left the game" in server_log.read_text(),
              "Pumpkin cleaning up the downstream quit")
@@ -486,6 +501,8 @@ enabled = false
                    "LUANTI_USER_PATH": str(directory / "luanti-user"),
                    "RUST_LOG": "info"}
     bridge_environment = {**environment, "RUST_LOG": os.environ.get("RUST_LOG", "bridgetest=debug")}
+    if args.bridge_workers is not None:
+        bridge_environment["TOKIO_WORKER_THREADS"] = str(args.bridge_workers)
     if args.mode == "traversal":
         bridge_environment["RUST_LOG"] += ",azalea_world::chunk::partial=debug"
     if args.mode == "dimension":
@@ -556,7 +573,8 @@ enabled = false
                     bridge.wait(timeout=args.timeout)
             return
         if args.mode in ("inventory", "ack-stall"):
-            test = "craft_then_disconnect" if args.mode == "inventory" else "acknowledgement_stall_then_reconnect"
+            test = ("craft_then_disconnect" if args.mode == "inventory"
+                    else "acknowledgement_stall_then_reconnect")
             fixture = args.inventory_fixture
             command = [
                 "cargo", "test", "--release", "--locked", "--test", "pumpkin_inventory",
@@ -653,7 +671,13 @@ def main():
                         help="Repeat a two-waypoint benchmark in one bridge process")
     parser.add_argument("--heaptrack", action="store_true",
                         help="Record a heaptrack heap profile of the bridge")
+    parser.add_argument("--cold-teleport-only", action="store_true",
+                        help="Stop the sessions fixture after Pumpkin confirms grounded movement")
+    parser.add_argument("--bridge-workers", type=int, choices=(1, 2),
+                        help="Override Tokio worker count for the bridge process only")
     args = parser.parse_args()
+    if args.cold_teleport_only and args.mode != "sessions":
+        parser.error("--cold-teleport-only requires sessions mode")
     if args.heaptrack and args.mode != "benchmark":
         parser.error("--heaptrack requires benchmark mode")
     if args.benchmark_sessions < 1 or (args.benchmark_sessions != 1 and args.mode != "benchmark"):

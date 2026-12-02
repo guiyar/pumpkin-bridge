@@ -66,6 +66,7 @@ impl PackedLight {
 }
 
 // Upper bounds in nanoseconds. The final bin holds all larger samples.
+#[cfg(feature = "profiling")]
 const TIMING_BOUNDS: [u128; 11] = [
     10_000,
     25_000,
@@ -80,11 +81,13 @@ const TIMING_BOUNDS: [u128; 11] = [
     100_000_000,
 ];
 
+#[cfg(feature = "profiling")]
 #[derive(Clone, Default)]
 pub(crate) struct TimingHistogram {
     pub(crate) bins: [u64; TIMING_BOUNDS.len() + 1],
 }
 
+#[cfg(feature = "profiling")]
 impl TimingHistogram {
     pub(crate) fn record(&mut self, elapsed: std::time::Duration) {
         let index = TIMING_BOUNDS.partition_point(|&bound| elapsed.as_nanos() > bound);
@@ -92,22 +95,36 @@ impl TimingHistogram {
     }
 }
 
+#[cfg(feature = "profiling")]
 #[derive(Clone, Default)]
 pub(crate) struct TerrainTrace {
+    #[cfg(feature = "profiling")]
     pub(crate) chunk_decode: TimingHistogram,
+    #[cfg(feature = "profiling")]
     pub(crate) section_convert: TimingHistogram,
 }
 
 #[derive(Clone, Default)]
 pub struct LightCache {
     pub delivery: TerrainDelivery,
+    #[cfg(feature = "profiling")]
     pub(crate) trace: Option<TerrainTrace>,
+    #[cfg(feature = "profiling")]
+    pub(crate) trace_teleport: bool,
     sections: std::collections::HashMap<MinecraftSectionPos, (u64, PackedLight)>,
     oldest: std::collections::BTreeSet<(u64, MinecraftSectionPos)>,
     sequence: u64,
 }
 
 impl LightCache {
+    pub(crate) fn trace_active(&self) -> bool {
+        #[cfg(feature = "profiling")]
+        let active = self.trace.is_some();
+        #[cfg(not(feature = "profiling"))]
+        let active = false;
+        active
+    }
+
     pub fn store(&mut self, section: MinecraftSectionPos, sky: &[u8; 4096], block: &[u8; 4096]) {
         self.remove_section(section);
         if self.sections.len() >= MAX_LIGHT_SECTIONS
@@ -207,6 +224,7 @@ impl LightCache {
             .map_or(fallback, |(_, light)| light.at(idx))
     }
 
+    #[cfg(feature = "profiling")]
     pub fn usage(&self) -> (usize, usize) {
         let payload = self
             .sections
@@ -261,6 +279,7 @@ pub struct TerrainDelivery {
 #[derive(Clone, Copy)]
 struct MapBlockCredit {
     terrain: bool,
+    #[cfg(feature = "profiling")]
     sent_at: Option<std::time::Instant>,
 }
 
@@ -269,10 +288,12 @@ impl TerrainDelivery {
         self.resident.contains(&block)
     }
 
+    #[cfg(feature = "profiling")]
     pub fn resident_count(&self) -> usize {
         self.resident.len()
     }
 
+    #[cfg(feature = "profiling")]
     pub fn ready_count(&self) -> usize {
         self.available.len()
     }
@@ -281,7 +302,7 @@ impl TerrainDelivery {
         self.outstanding
     }
 
-    pub fn sent(&mut self, block: LuantiMapBlockPos, terrain: bool, trace: bool) {
+    pub fn sent(&mut self, block: LuantiMapBlockPos, terrain: bool, _trace: bool) {
         if terrain {
             self.resident.insert(block);
         }
@@ -290,17 +311,22 @@ impl TerrainDelivery {
             .or_default()
             .push_back(MapBlockCredit {
                 terrain,
-                sent_at: trace.then(std::time::Instant::now),
+                #[cfg(feature = "profiling")]
+                sent_at: _trace.then(std::time::Instant::now),
             });
         self.outstanding += 1;
     }
 
     pub fn acknowledge(&mut self, block: LuantiMapBlockPos) -> Option<std::time::Duration> {
+        #[cfg(feature = "profiling")]
         let mut elapsed = None;
         if let Some(queue) = self.pending.get_mut(&block) {
             if let Some(credit) = queue.pop_front() {
                 self.outstanding -= 1;
-                elapsed = credit.sent_at.map(|sent| sent.elapsed());
+                #[cfg(feature = "profiling")]
+                {
+                    elapsed = credit.sent_at.map(|sent| sent.elapsed());
+                }
                 if credit.terrain {
                     self.available.insert(block);
                 }
@@ -309,6 +335,8 @@ impl TerrainDelivery {
                 self.pending.remove(&block);
             }
         }
+        #[cfg(not(feature = "profiling"))]
+        let elapsed = None;
         elapsed
     }
 
@@ -402,7 +430,10 @@ mod terrain_tests {
         delivery.sent(block, false, false);
         delivery.sent(block, true, false);
         assert_eq!(delivery.outstanding(), 3);
-        assert!(delivery.acknowledge(block).is_some());
+        assert_eq!(
+            delivery.acknowledge(block).is_some(),
+            cfg!(feature = "profiling")
+        );
         assert_eq!(delivery.outstanding(), 2);
         assert!(!delivery.ready(&[block]));
         assert!(delivery.acknowledge(block).is_none());

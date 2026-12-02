@@ -58,6 +58,8 @@ pub fn build_node_array(
 }
 
 struct SectionResources<'a> {
+    #[cfg(feature = "profiling")]
+    source: &'static str,
     light: &'a mut state::LightCache,
     media: &'a state::MediaState,
     particles: &'a mut state::ParticleSpawnerState,
@@ -73,6 +75,8 @@ async fn initialize_16node_chunk(
     resources: SectionResources<'_>,
 ) {
     let SectionResources {
+        #[cfg(feature = "profiling")]
+        source,
         light: light_cache,
         media: media_state,
         particles: particle_spawners,
@@ -107,6 +111,7 @@ async fn initialize_16node_chunk(
     );
 
     // light data gets cached for later block updates
+    #[cfg(feature = "profiling")]
     let started = light_cache
         .trace
         .as_ref()
@@ -132,6 +137,7 @@ async fn initialize_16node_chunk(
         ),
     };
 
+    #[cfg(feature = "profiling")]
     if let Some((trace, started)) = light_cache.trace.as_mut().zip(started) {
         trace.section_convert.record(started.elapsed());
     }
@@ -148,13 +154,26 @@ async fn initialize_16node_chunk(
         },
         network_specific_version: 2, // what does this meeeean qwq
     }));
+    #[cfg(feature = "profiling")]
+    let trace_at = light_cache
+        .trace_teleport
+        .then(crate::translator::trace_unix_ns);
     if conn.send(addblockcommand).is_err() {
         return;
     }
 
+    #[cfg(feature = "profiling")]
+    if let Some(unix_ns) = trace_at {
+        info!(
+            "Cold trace: handoff pos={:?} source={source} unix_ns={} credits_before={}",
+            wire_pos.into_packet(),
+            unix_ns,
+            light_cache.delivery.outstanding()
+        );
+    }
     light_cache
         .delivery
-        .sent(wire_pos, true, light_cache.trace.is_some());
+        .sent(wire_pos, true, light_cache.trace_active());
 
     if !update_spawners {
         return;
@@ -219,7 +238,7 @@ pub fn send_reset_block(
     if conn.send(unloadcommand).is_ok() {
         light_cache
             .delivery
-            .sent(pos, false, light_cache.trace.is_some());
+            .sent(pos, false, light_cache.trace_active());
     }
 }
 
@@ -325,7 +344,7 @@ pub fn prepare_level_chunk(
     packet_data: &ClientboundLevelChunkWithLight,
     mc_client: &Client,
     dimension: Dimensions,
-    trace: Option<&mut state::TerrainTrace>,
+    #[cfg(feature = "profiling")] trace: Option<&mut state::TerrainTrace>,
 ) -> Option<PendingChunk> {
     let geometry = ChunkGeometry::current(mc_client)?;
     let is_nether = matches!(dimension, Dimensions::Nether);
@@ -344,6 +363,7 @@ pub fn prepare_level_chunk(
     } = chunk_packet_data;
 
     let mut chunk_data_cursor = Cursor::new(chunk_data.as_ref().as_ref());
+    #[cfg(feature = "profiling")]
     let started = trace.as_ref().map(|_| std::time::Instant::now());
     let Ok(mc_chunk) = Chunk::read_with_dimension_height(
         Default::default(),
@@ -355,6 +375,7 @@ pub fn prepare_level_chunk(
         warn!("Ignoring malformed Minecraft chunk ({chunk_x_pos}, {chunk_z_pos})");
         return None;
     };
+    #[cfg(feature = "profiling")]
     if let Some((trace, started)) = trace.zip(started) {
         trace.chunk_decode.record(started.elapsed());
     }
@@ -398,6 +419,8 @@ impl PendingChunk {
             true,
             Some((&self.light.sky[index], &self.light.block[index])),
             SectionResources {
+                #[cfg(feature = "profiling")]
+                source: "column",
                 light: &mut state.light,
                 media: &state.media,
                 particles: &mut state.particles,
@@ -484,6 +507,8 @@ pub async fn section_block_update(
         true,
         None,
         SectionResources {
+            #[cfg(feature = "profiling")]
+            source: "section_update",
             light: light_cache,
             media: media_state,
             particles: particle_spawners,
@@ -691,6 +716,8 @@ impl PendingLight {
                 restore_spawners,
                 Some((sky, block)),
                 SectionResources {
+                    #[cfg(feature = "profiling")]
+                    source: "light_update",
                     light: &mut proxy.light,
                     media: &proxy.media,
                     particles: &mut proxy.particles,
@@ -749,6 +776,8 @@ pub async fn resend_destination(
             true,
             None,
             SectionResources {
+                #[cfg(feature = "profiling")]
+                source: "destination_resend",
                 light: &mut proxy.light,
                 media: &proxy.media,
                 particles: &mut proxy.particles,

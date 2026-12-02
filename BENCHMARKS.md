@@ -1,5 +1,23 @@
 # Benchmarks
 
+
+## Profiling build
+
+The normal release and Nix package omit profiling. For current resource
+benchmarks and the multi-window dimension fixture, build a release with
+the opt-in feature. Copy the binary before rebuilding the default release
+if you need both executables.
+
+```sh
+nix develop .#rust --command cargo build --release --locked --features profiling
+nix develop --command xvfb-run -a python3 scripts/local-test.py dimension \
+  --bridge ./target/release/bridgetest
+```
+
+The diagnostic dependency build below also requires `--features profiling`.
+The trace scripts and environment variables do not change gameplay or
+runtime settings in a default build.
+
 ## Runtime baseline
 
 Comparison revisions are BridgeTest
@@ -402,7 +420,7 @@ directory for repeat runs.
 
 ```sh
 nix develop .#rust --command python3 scripts/prepare-scheduling-trace.py "$scratch"
-nix develop .#rust --command bash -c   'cd "$1/project" && cargo build --release --offline --target-dir "$2" -j 2'   bash "$scratch" "$diagnostic_target"
+nix develop .#rust --command bash -c   'cd "$1/project" && cargo build --release --offline --features profiling --target-dir "$2" -j 2'   bash "$scratch" "$diagnostic_target"
 PUMPKINBRIDGE_DEPENDENCY_TRACE=1 nix develop --command   python3 scripts/local-test.py benchmark --benchmark-sessions 2   --bridge "$diagnostic_target/release/bridgetest" --inventory-fixture "$fixture"
 nix develop --command python3 scripts/summarize-runtime.py "$run"
 ```
@@ -535,3 +553,155 @@ at view distance 8, the bridge filled its own relay, rejected the next
 event at 4,097, and accepted a subsequent client on the same listener.
 The count still provides a useful overload stop. It neither bounds payload
 bytes nor proves a memory bound for Azalea's producer queue.
+
+### MapBlock credit window sweep
+
+The experimental release binary selected 64, 128 or 256 credits at
+runtime. The selector was removed after the comparison, and the bridge
+uses 256 credits. Each trial used the stock Luanti `sessions` fixture, isolated
+protocol 777 Pumpkin, the same seed and view distance, and the same build.
+Settings ran in rotating order. Timings below include fixture log detection
+and its grounded-position checks.
+
+| MapBlock credits | Median launch to grounded spawn | Median cold teleport to grounded movement | Full session suite passes | Peak sampled bridge relay depth |
+| --- | ---: | ---: | ---: | ---: |
+| 64 | 13.96 s | 3.23 s | 1/3 | 4,096 |
+| 128 | 13.75 s | 4.00 s | 2/3 | 3,333 |
+| 256 | 13.33 s | 4.40 s | 1/3 | 3,767 |
+
+Every run reached grounded movement after the cold teleport. Later
+reconnect failures affected all settings. The 64-credit window produced
+two relay overloads and the slowest teleport-to-movement result (8.18 s).
+The 256-credit window produced one overload. The 128-credit window did not
+show a consistent movement benefit across the three paired runs. Keep 256
+as the default. These results do not establish a smaller safe window.
+The experimental block-interaction probe did not produce a valid sample
+and is excluded from the comparison.
+
+### Correlated cold teleport at 256 credits
+
+A single diagnostic release run passed the stock Luanti session suite.
+The capture checker matched the Pumpkin teleport packet through Azalea
+and the bridge, then matched each publication of the required collision
+MapBlock to controller dequeue, serialization and client acknowledgement.
+The Linux clock samples detected no host suspend.
+
+| Event | Time since fixture command |
+| --- | ---: |
+| Azalea enqueued the teleport | 12.50 ms |
+| Bridge dequeued the teleport from Azalea | 17.00 ms |
+| Bridge dispatched the teleport | 17.06 ms |
+| Bridge handed off the first required MapBlock | 304.60 ms |
+| Transport finished serializing that MapBlock | 305.27 ms |
+| Bridge received its acknowledgement | 697.88 ms |
+| Bridge released movement | 698.25 ms |
+| Fixture observed Luanti applying the position | 1,082.57 ms |
+| Fixture observed Pumpkin confirming grounded movement | 3,613.74 ms |
+
+There was no wait for MapBlock credit before movement release. The
+required position was published twice. The second publication started
+at 336.48 ms and its acknowledgement arrived at 697.99 ms. The longest
+bridge-observed interval was the first publication's serialization to
+client acknowledgement, about 393 ms. This interval still combines
+downstream datagram queueing, delivery, client processing, and the return
+acknowledgement. The terminal observations include fixture detection
+time. The trace neither isolates the 393 ms further nor shows that the
+duplicate publication caused it.
+
+To validate a retained capture, run
+`nix develop --command python3 scripts/check-cold-teleport-trace.py "$run" "$fixture_log"`.
+The fixture log is the stdout captured from the `sessions` run with
+`PUMPKINBRIDGE_TRACE_COLD_TELEPORT=1` and dependency tracing enabled.
+
+The follow-up datagram capture matched both publications of the same
+required MapBlock to their reliable sequences, UDP sends, and the returning
+`GotBlocks` batch. The cold teleport and grounded movement checks passed.
+A later post-kick reconnect failed, so the full session suite did not
+pass. The trace checker accepted the completed teleport interval.
+
+| First required MapBlock stage | Elapsed |
+| --- | ---: |
+| Bridge handoff through transport serialization | 133.3 ms |
+| Transport serialization through final outbound UDP send | 48.0 ms |
+| Final outbound UDP send through transport receipt of GotBlocks | 1,804.5 ms |
+| Transport receipt through bridge ACK processing | 164.2 ms |
+| Bridge ACK processing through movement release | 0.13 ms |
+
+Each publication fit in one reliable datagram and neither was resent
+before acknowledgement. The second went out about 50 ms after the first.
+Both acknowledgements arrived in the same batch. MapBlock credits did
+not stall this teleport. The 1.80 s interval spans loopback delivery,
+Luanti client processing, and return delivery. Luanti's client code
+queues a mesh update when it reads a MapBlock and emits GotBlocks after
+processing the mesh result. That makes client work a concrete timing
+target. This diagnostic run did not isolate mesh queue wait, mesh build
+time, or client main-loop wait individually. It does not establish how
+much the duplicate publication or tracing overhead contributed.
+
+One further capture passed the full stock-client session suite. The
+required MapBlock was sent once, by ordinary column publication. It
+still took 955 ms from outbound UDP send to transport receipt of GotBlocks,
+then 261 ms until the bridge processed the acknowledgement. No single
+bridge turn of at least 10 ms overlapped that acknowledgement wait. The
+receive-side timestamp is taken before diagnostic log emission, so this
+interval also includes any trace overhead before queue handoff. It cannot
+be attributed to one session-loop handler.
+
+In the preceding capture, all 1,894 dummy-texture warnings occurred
+before the measured teleport. One missing model and three packet-processing
+budget overruns occurred around that teleport. The follow-up likewise
+reported no new dummy textures around teleport, alongside three missing
+models and six packet-processing budget overruns in a window extending
+one second on either side. Asset coverage remains a plausible startup
+and rendering cost. These traces do not establish a missing-asset cause
+for the acknowledgement delay.
+
+### Bridge-side acknowledgement wait
+
+The diagnostic transport now records a single line per GotBlocks batch,
+timestamped immediately before handing it to the session channel. It
+also timestamps the peer receiver taking that batch. The session records
+entry and completion for processing the batch.
+
+| Cold teleport sample | Transport handoff to receiver | Receiver to session handler | Session ACK handling |
+| --- | ---: | ---: | ---: |
+| 1 | 0.134 ms | 0.021 ms | 0.004 ms |
+| 2 | 0.149 ms | 0.041 ms | 0.005 ms |
+| 3 | 110.691 ms | 0.060 ms | 0.003 ms |
+
+All three teleports reached Pumpkin-confirmed grounded movement. A later
+post-kick reconnect in the first run hit relay overload. The two repeated
+runs intentionally stopped at grounded movement. The longest observed
+bridge-side wait was between transport handoff and peer receive. No
+recorded session turn of at least 10 ms overlapped that wait. This locates
+an intermittent delay but does not distinguish repeated short turns, a
+ready task waiting on the runtime, or residual logging overhead. The
+measured handler itself is already below 0.01 ms.
+
+### ACK wake-to-poll and worker-count comparison
+
+With `PUMPKINBRIDGE_TRACE_ACK_POLLS=1`, the bridge records wake, receive
+poll, and selected session branches in a bounded in-memory trace. Six
+stock Luanti cold teleports at 256 credits reproduced 105 ms and 158 ms
+ACK queue waits. In both slow samples the receive future was woken
+within 2 µs of transport handoff. Almost all of the delay elapsed before
+the first receive poll. One sample selected a terrain turn and a tick
+in the final 0.3 ms before that poll. Changing branch preference would
+not address the preceding wait.
+
+To test runtime contention on the two-CPU benchmark host, three
+interleaved pairs used the same diagnostic binary and the
+`sessions --cold-teleport-only --bridge-workers 1|2` fixture. Only the
+bridge process received the Tokio worker-count override. All six
+teleports completed with Pumpkin-confirmed grounded movement.
+
+| Bridge Tokio workers | Transport-to-receiver ACK waits | Median command to movement release | Median command to grounded movement confirmation |
+| --- | --- | ---: | ---: |
+| 2 | 144.13, 14.38, 0.13 ms | 348 ms | 3.32 s |
+| 1 | 9.08, 2.93, 1.65 ms | 2.02 s | 4.96 s |
+
+One worker reduced the three paired ACK waits but worsened grounded
+movement confirmation in all three pairs. The worker-count change was
+rejected. The traces establish wake-to-poll latency as the intermittent
+bridge delay. They do not separate OS scheduling, Tokio runtime
+contention, and diagnostic overhead.
