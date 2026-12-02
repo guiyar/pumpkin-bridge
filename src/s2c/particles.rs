@@ -565,11 +565,7 @@ pub async fn sync_block_spawner(
     }
 
     if let Some(spawner) = particle_spawners.remove(&pos) {
-        for id in spawner.emissions {
-            let _ = conn.send(ToClientCommand::DeleteParticlespawner(Box::new(
-                server_to_client::DeleteParticlespawnerSpec { server_id: id.0 },
-            )));
-        }
+        delete_spawners(conn, spawner.emissions);
     }
 
     let Some(def_index) = wanted else { return };
@@ -584,6 +580,19 @@ pub async fn sync_block_spawner(
     for (emission, id) in def.emissions.iter().zip(ids) {
         let command = build_spawner(emission, center, id);
         let _ = conn.send(ToClientCommand::AddParticlespawner(Box::new(command)));
+    }
+}
+
+pub fn delete_spawners(conn: &LuantiConnection, ids: Vec<state::ParticleSpawnerId>) {
+    for id in ids {
+        if conn
+            .send(ToClientCommand::DeleteParticlespawner(Box::new(
+                server_to_client::DeleteParticlespawnerSpec { server_id: id.0 },
+            )))
+            .is_err()
+        {
+            break;
+        }
     }
 }
 

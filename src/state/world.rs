@@ -224,6 +224,10 @@ pub struct TerrainDelivery {
 }
 
 impl TerrainDelivery {
+    pub fn is_resident(&self, block: LuantiMapBlockPos) -> bool {
+        self.resident.contains(&block)
+    }
+
     pub fn resident_count(&self) -> usize {
         self.resident.len()
     }
