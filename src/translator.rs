@@ -46,7 +46,15 @@ pub async fn client_handler(
     .context("Session setup timed out")?
     .context("Session setup failed")?;
     let trace_resources = std::env::var_os("PUMPKINBRIDGE_RUNTIME_TRACE").is_some();
-    let (mut mc_conn, mut upstream_failure) = relay_events(mc_conn, trace_resources);
+    let prioritize_chat =
+        !trace_resources || std::env::var_os("PUMPKINBRIDGE_TRACE_ORDERED_CHAT").is_none();
+    let queued_terrain = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (mut mc_conn, mut chat_conn, mut upstream_failure) = relay_events(
+        mc_conn,
+        trace_resources,
+        prioritize_chat,
+        queued_terrain.clone(),
+    );
     for recipes in &early_recipes {
         s2c::containers::update_recipes(recipes, &mut proxy_state.inventory);
     }
@@ -130,11 +138,19 @@ pub async fn client_handler(
     let mut target = None;
     let mut awaiting_position = true;
     let mut pending_terrain = None;
+    let mut credit_wait = None;
     let mut last_ack_progress = tokio::time::Instant::now();
     loop {
         let window_open =
             proxy_state.light.delivery.outstanding() < state::world::STREAMING_MAPBLOCK_WINDOW;
         let terrain_pending = pending_terrain.is_some();
+        if trace_resources {
+            if terrain_pending && !window_open {
+                credit_wait.get_or_insert_with(std::time::Instant::now);
+            } else if let Some(started) = credit_wait.take() {
+                timings.credit_wait.record(started.elapsed());
+            }
+        }
         if !terrain_pending || window_open {
             last_ack_progress = tokio::time::Instant::now();
         }
@@ -194,13 +210,31 @@ pub async fn client_handler(
                     timings.control.record(started.elapsed());
                 }
             },
+            Some((event, timing)) = chat_conn.recv() => {
+                if let Some((queued_at, depth, _)) = timing {
+                    timings.chat_queue.record(queued_at.elapsed());
+                    timings.upstream_depth = timings.upstream_depth.max(depth);
+                }
+                let started = trace_resources.then(std::time::Instant::now);
+                s2c::process(event, luanti_conn, &mut mc_client, &mut proxy_state).await;
+                if let Some(started) = started {
+                    timings.chat_dispatch.record(started.elapsed());
+                }
+            },
             t = mc_conn.recv(), if !terrain_pending => {
                 let Some((event, queued_at)) = t else {
                     info!("Minecraft connection closed");
                     break;
                 };
-                if let Some(queued_at) = queued_at {
-                    timings.queue.record(queued_at.elapsed());
+                let is_chat = matches!(event, azalea::Event::Chat(_));
+                if let Some((queued_at, depth, terrain_bytes)) = queued_at {
+                    queued_terrain.set(queued_terrain.get() - terrain_bytes);
+                    timings.upstream_depth = timings.upstream_depth.max(depth);
+                    if is_chat {
+                        timings.chat_queue.record(queued_at.elapsed());
+                    } else {
+                        timings.queue.record(queued_at.elapsed());
+                    }
                 }
                 if matches!(event, azalea::events::Event::Disconnect(_)) {
                     info!("Minecraft disconnected");
@@ -208,9 +242,13 @@ pub async fn client_handler(
                 }
                 if let azalea::events::Event::Packet(packet) = &event {
                     if let ClientboundGamePacket::LevelChunkWithLight(chunk) = &**packet {
+                        let started = trace_resources.then(std::time::Instant::now);
                         pending_terrain = s2c::world::prepare_level_chunk(
                             chunk, &mc_client, proxy_state.player.current_dimension,
                         ).map(PendingTerrain::Column);
+                        if let Some(started) = started {
+                            timings.chunk_prepare.record(started.elapsed());
+                        }
                         continue;
                     }
                     if let ClientboundGamePacket::LightUpdate(packet) = &**packet {
@@ -257,7 +295,11 @@ pub async fn client_handler(
                 if matches!(event, azalea::events::Event::Spawn) && awaiting_position && target.is_none() {
                     target = s2c::player::authoritative_position(&mc_client, None);
                 }
+                let started = (trace_resources && is_chat).then(std::time::Instant::now);
                 s2c::process(event, luanti_conn, &mut mc_client, &mut proxy_state).await;
+                if let Some(started) = started {
+                    timings.chat_dispatch.record(started.elapsed());
+                }
             },
             _ = tokio::task::yield_now(), if terrain_pending && window_open => {
                 let started = trace_resources.then(std::time::Instant::now);
@@ -278,9 +320,13 @@ pub async fn client_handler(
                     && last.elapsed() >= Duration::from_secs(1)
                 {
                     let (sections, payload_bytes) = proxy_state.light.usage();
-                    info!("Resource sample: queue={} light_sections={sections} light_bytes={payload_bytes}", mc_conn.len());
-                    info!("Timing sample (ns): control={:?} relay_wait={:?} terrain_turn={:?}",
-                        timings.control.bins, timings.queue.bins, timings.terrain.bins);
+                    info!("Resource sample: queue={} upstream_depth={} light_sections={sections} light_bytes={payload_bytes} queued_terrain_bytes={} resident_mapblocks={} ready_mapblocks={} outstanding_mapblocks={} active_spawners={}",
+                        mc_conn.len() + chat_conn.len(), timings.upstream_depth, queued_terrain.get(),
+                        proxy_state.light.delivery.resident_count(), proxy_state.light.delivery.ready_count(),
+                        proxy_state.light.delivery.outstanding(), proxy_state.particles.active_count());
+                    info!("Timing sample (ns): control={:?} relay_wait={:?} terrain_turn={:?} chat_queue={:?} chat_dispatch={:?} credit_wait={:?} chunk_prepare={:?}",
+                        timings.control.bins, timings.queue.bins, timings.terrain.bins,
+                        timings.chat_queue.bins, timings.chat_dispatch.bins, timings.credit_wait.bins, timings.chunk_prepare.bins);
                     *last = std::time::Instant::now();
                 }
                 if hold.is_none() {
@@ -391,6 +437,11 @@ struct ResourceTimings {
     control: TimingHistogram,
     queue: TimingHistogram,
     terrain: TimingHistogram,
+    chat_queue: TimingHistogram,
+    chat_dispatch: TimingHistogram,
+    credit_wait: TimingHistogram,
+    chunk_prepare: TimingHistogram,
+    upstream_depth: usize,
 }
 
 const MAX_UPSTREAM_EVENTS: usize = 4096;
@@ -405,24 +456,66 @@ enum UpstreamRelayError {
     Closed,
 }
 
-type RelayedEvent = (azalea::Event, Option<std::time::Instant>);
+type RelaySample = (std::time::Instant, usize, usize);
+type RelayedEvent = (azalea::Event, Option<RelaySample>);
+
+// Count the large terrain buffers retained by the bridge relay.
+fn terrain_payload_bytes(event: &azalea::Event) -> usize {
+    use azalea::protocol::packets::game::c_light_update::ClientboundLightUpdatePacketData;
+
+    fn light_bytes(data: &ClientboundLightUpdatePacketData) -> usize {
+        data.sky_updates
+            .iter()
+            .chain(data.block_updates.iter())
+            .map(|layer| layer.len())
+            .sum()
+    }
+
+    let azalea::Event::Packet(packet) = event else {
+        return 0;
+    };
+    match packet.as_ref() {
+        ClientboundGamePacket::LevelChunkWithLight(packet) => {
+            packet.chunk_data.buffer.len() + light_bytes(&packet.light_data)
+        }
+        ClientboundGamePacket::LightUpdate(packet) => light_bytes(&packet.light_data),
+        ClientboundGamePacket::SectionBlocksUpdate(packet) => {
+            std::mem::size_of_val(packet.states.as_slice())
+        }
+        _ => 0,
+    }
+}
 
 fn relay_events(
     mut upstream: tokio::sync::mpsc::UnboundedReceiver<azalea::Event>,
     trace_resources: bool,
+    prioritize_chat: bool,
+    queued_terrain: std::rc::Rc<std::cell::Cell<usize>>,
 ) -> (
+    tokio::sync::mpsc::Receiver<RelayedEvent>,
     tokio::sync::mpsc::Receiver<RelayedEvent>,
     tokio::sync::oneshot::Receiver<UpstreamRelayError>,
 ) {
     let (sender, receiver) = tokio::sync::mpsc::channel(MAX_UPSTREAM_EVENTS);
+    let (chat_sender, chats) = tokio::sync::mpsc::channel(MAX_UPSTREAM_EVENTS);
     let (failure, failed) = tokio::sync::oneshot::channel();
     tokio::task::spawn_local(async move {
-        while let Some(event) = upstream.recv().await {
+        loop {
+            let event = tokio::select! {
+                _ = sender.closed() => return,
+                event = upstream.recv() => match event {
+                    Some(event) => event,
+                    None => return,
+                },
+            };
             if matches!(event, azalea::Event::Disconnect(_)) {
                 let _ = failure.send(UpstreamRelayError::Disconnected);
                 return;
             }
-            let depth = upstream.len() + (MAX_UPSTREAM_EVENTS - sender.capacity()) + 1;
+            let upstream_depth = upstream.len() + 1;
+            let depth = upstream_depth
+                + (MAX_UPSTREAM_EVENTS - sender.capacity())
+                + (MAX_UPSTREAM_EVENTS - chat_sender.capacity());
             if depth > MAX_UPSTREAM_EVENTS {
                 let _ = failure.send(UpstreamRelayError::Overloaded(depth));
                 return;
@@ -430,17 +523,30 @@ fn relay_events(
             if matches!(event, azalea::Event::Tick) {
                 continue;
             }
-            if let Err(error) =
-                sender.try_send((event, trace_resources.then(std::time::Instant::now)))
-            {
+            let destination = if prioritize_chat && matches!(event, azalea::Event::Chat(_)) {
+                &chat_sender
+            } else {
+                &sender
+            };
+            let timing = trace_resources.then(|| {
+                (
+                    std::time::Instant::now(),
+                    upstream_depth,
+                    terrain_payload_bytes(&event),
+                )
+            });
+            if let Err(error) = destination.try_send((event, timing)) {
                 if matches!(error, tokio::sync::mpsc::error::TrySendError::Full(_)) {
                     let _ = failure.send(UpstreamRelayError::Overloaded(MAX_UPSTREAM_EVENTS));
                 }
                 return;
             }
+            if let Some((_, _, bytes)) = timing {
+                queued_terrain.set(queued_terrain.get() + bytes);
+            }
         }
     });
-    (receiver, failed)
+    (receiver, chats, failed)
 }
 
 fn relay_failure(
@@ -489,10 +595,88 @@ mod tests {
             for _ in 0..=MAX_UPSTREAM_EVENTS {
                 sender.send(azalea::Event::Tick).unwrap();
             }
-            let (mut events, failure) = relay_events(receiver, false);
+            let (mut events, _chats, failure) = relay_events(receiver, false, true, Default::default());
             assert!(matches!(failure.await.unwrap(), UpstreamRelayError::Overloaded(depth) if depth == MAX_UPSTREAM_EVENTS + 1));
             assert!(events.recv().await.is_none());
         }).await;
+    }
+
+    fn chat(text: &str) -> azalea::Event {
+        use azalea::client_chat::ChatPacket;
+        use azalea::protocol::packets::game::c_system_chat::ClientboundSystemChat;
+
+        azalea::Event::Chat(ChatPacket::System(std::sync::Arc::new(
+            ClientboundSystemChat {
+                content: text.into(),
+                overlay: false,
+            },
+        )))
+    }
+
+    #[tokio::test]
+    async fn chat_progresses_without_draining_ordered_events() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+                sender.send(azalea::Event::Init).unwrap();
+                sender.send(chat("first")).unwrap();
+                sender.send(azalea::Event::Spawn).unwrap();
+                sender.send(chat("second")).unwrap();
+                let (mut ordered, mut chats, failure) =
+                    relay_events(receiver, false, true, Default::default());
+                for expected in ["first", "second"] {
+                    let (azalea::Event::Chat(message), _) = chats.recv().await.unwrap() else {
+                        panic!("expected chat event");
+                    };
+                    assert_eq!(message.message().to_string(), expected);
+                }
+                assert!(matches!(
+                    ordered.recv().await.unwrap().0,
+                    azalea::Event::Init
+                ));
+                assert!(matches!(
+                    ordered.recv().await.unwrap().0,
+                    azalea::Event::Spawn
+                ));
+
+                sender.send(azalea::Event::Spawn).unwrap();
+                sender.send(azalea::Event::Disconnect(None)).unwrap();
+                assert!(matches!(
+                    failure.await.unwrap(),
+                    UpstreamRelayError::Disconnected
+                ));
+                assert!(matches!(
+                    ordered.recv().await.unwrap().0,
+                    azalea::Event::Spawn
+                ));
+                assert!(ordered.recv().await.is_none());
+                assert!(chats.recv().await.is_none());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn chat_and_world_queues_share_the_overload_limit() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+                for _ in 0..MAX_UPSTREAM_EVENTS / 2 {
+                    sender.send(chat("queued")).unwrap();
+                    sender.send(azalea::Event::Spawn).unwrap();
+                }
+                let (mut ordered, mut chats, failure) =
+                    relay_events(receiver, false, true, Default::default());
+                ordered.recv().await.unwrap();
+                chats.recv().await.unwrap();
+                for _ in 0..3 {
+                    sender.send(azalea::Event::Spawn).unwrap();
+                }
+                assert!(matches!(
+                    failure.await.unwrap(),
+                    UpstreamRelayError::Overloaded(depth) if depth == MAX_UPSTREAM_EVENTS + 1
+                ));
+            })
+            .await;
     }
 
     #[test]
