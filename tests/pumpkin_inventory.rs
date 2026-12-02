@@ -257,7 +257,13 @@ async fn runtime_benchmark() {
     chat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut chat_count = 0;
     let mut outstanding_chat = HashMap::new();
-    for (phase, duration) in [("connected", 60), ("traversal", 300)] {
+    let (connected, traversal) = if std::env::var("PUMPKINBRIDGE_BENCH_BRIEF").as_deref() == Ok("1")
+    {
+        (5, 30)
+    } else {
+        (60, 300)
+    };
+    for (phase, duration) in [("connected", connected), ("traversal", traversal)] {
         if phase == "traversal" {
             println!("BENCH traversal");
         }
